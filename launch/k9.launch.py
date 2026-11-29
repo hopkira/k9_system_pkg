@@ -220,6 +220,13 @@ def launch_nodes(context):
         )
 
     # Navigation owns the sensor configuration; system bring-up owns startup.
+    if platform in ('pi', 'all'):
+        nodes.append(IncludeLaunchDescription(PythonLaunchDescriptionSource(os.path.join(
+            get_package_share_directory('k9_ros2_nav'), 'launch', 'command_path.launch.py'))))
+    if platform in ('jetson', 'all'):
+        nodes.append(IncludeLaunchDescription(PythonLaunchDescriptionSource(os.path.join(
+            get_package_share_directory('k9_bangle_teleop'), 'launch', 'notification.launch.py'))))
+
     if platform in ('pi', 'all') and LaunchConfiguration(
             'enable_ld06').perform(context).lower() in ('true', '1', 'yes', 'on'):
         nodes.append(IncludeLaunchDescription(PythonLaunchDescriptionSource(
