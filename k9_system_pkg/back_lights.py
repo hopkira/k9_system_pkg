@@ -1143,7 +1143,13 @@ class BackLightsNode(Node):
             and self.ser.is_open
         ):
             try:
-                self.ser.close()
+                # The Pico retains its last pattern after the Pi powers down.
+                with self._serial_lock:
+                    try:
+                        if self.__write_unlocked("off"):
+                            self.ser.flush()
+                    finally:
+                        self.ser.close()
 
                 self.get_logger().info(
                     "Serial port closed cleanly."
