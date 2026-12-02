@@ -27,7 +27,6 @@ setup(
     maintainer_email='hopkira@googlemail.com',
     description='System nodes for K9',
     license='Apache-2.0',
-    tests_require=['pytest'],
     entry_points={
         'console_scripts': [
             'internet_monitor = k9_system_pkg.internet_monitor:main',
