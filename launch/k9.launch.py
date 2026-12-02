@@ -220,6 +220,13 @@ def launch_nodes(context):
         )
 
     # Navigation owns the sensor configuration; system bring-up owns startup.
+    if platform in ('pi', 'all'):
+        nodes.append(IncludeLaunchDescription(PythonLaunchDescriptionSource(os.path.join(
+            get_package_share_directory('k9_ros2_nav'), 'launch', 'command_path.launch.py'))))
+    if platform in ('jetson', 'all'):
+        nodes.append(IncludeLaunchDescription(PythonLaunchDescriptionSource(os.path.join(
+            get_package_share_directory('k9_bangle_teleop'), 'launch', 'notification.launch.py'))))
+
     if platform in ('pi', 'all') and LaunchConfiguration(
             'enable_ld06').perform(context).lower() in ('true', '1', 'yes', 'on'):
         nodes.append(IncludeLaunchDescription(PythonLaunchDescriptionSource(
@@ -249,6 +256,21 @@ def launch_nodes(context):
                 )
             )
         )
+
+    # UWB acquisition and position estimation run on the Pi.
+    if platform in ('pi', 'all') and LaunchConfiguration(
+            'enable_tracker').perform(context).lower() in ('true', '1', 'yes', 'on'):
+        for executable in ('uwb_tracker', 'uwb_position_node'):
+            nodes.append(
+                Node(
+                    package='k9_tracker_pkg',
+                    executable=executable,
+                    name=executable,
+                    output='both',
+                    emulate_tty=True,
+                    arguments=['--ros-args', '--log-level', log_level],
+                )
+            )
 
     # Jetson owns the OAK-D Lite and its depth/point-cloud processing.
     if platform in ('jetson', 'all') and LaunchConfiguration(
@@ -561,6 +583,9 @@ def generate_launch_description():
             'enable_ld06', default_value='true',
             description='Launch LD06 and 20 cm filter on Pi/all; disable if already running'),
         DeclareLaunchArgument(
+            'enable_tracker', default_value='true',
+            description='Launch UWB acquisition and position estimation on Pi/all'),
+        DeclareLaunchArgument(
             'enable_cliff',
             default_value='true',
             description='Launch cliff detection on Pi/all; false skips cliff sensors'),
@@ -611,3 +636,4 @@ def generate_launch_description():
             function=launch_nodes
         ),
     ])
+
