@@ -192,20 +192,20 @@ def launch_nodes(context):
 
         # Jetson owns local obstacle mapping.
         if LaunchConfiguration(
-                'enable_local_costmap'
+                'enable_navigation'
         ).perform(context).lower() in (
                 'true', '1', 'yes', 'on'):
 
-            costmap_launch = os.path.join(
+            navigation_launch = os.path.join(
                 get_package_share_directory('k9_ros2_nav'),
                 'launch',
-                'local_costmap.launch.py',
+                'navigation.launch.py',
             )
 
             nodes.append(
                 IncludeLaunchDescription(
                     PythonLaunchDescriptionSource(
-                        costmap_launch
+                        navigation_launch
                     )
                 )
             )
@@ -598,9 +598,9 @@ def generate_launch_description():
             description='K9 computer role: pi, jetson, commissioning or all',
         ),
         DeclareLaunchArgument(
-            'enable_local_costmap',
+            'enable_navigation',
             default_value='true',
-            description='Start the Jetson local obstacle costmap',
+            description='Start Nav2 with its local and global costmaps on Jetson',
         ),
         DeclareLaunchArgument(
             'drive_dry_run', default_value='auto',
