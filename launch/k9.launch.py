@@ -183,13 +183,6 @@ def launch_nodes(context):
             )
         )
         
-        localization_launch = os.path.join(
-            get_package_share_directory('k9_nav_pkg'),
-            'launch',
-            'localization.launch.py',
-        )
-
-
         # Jetson owns local obstacle mapping.
         if LaunchConfiguration(
                 'enable_navigation'
@@ -209,15 +202,6 @@ def launch_nodes(context):
                     )
                 )
             )
-
-
-        nodes.append(
-            IncludeLaunchDescription(
-                PythonLaunchDescriptionSource(
-                    localization_launch
-                )
-            )
-        )
 
     # Navigation owns the sensor configuration; system bring-up owns startup.
     if platform in ('pi', 'all'):
