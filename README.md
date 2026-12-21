@@ -336,6 +336,8 @@ Fields in k9_interfaces:
 - COME_HERE
 - STAY
 - TURN_ABOUT
+- TURN_LEFT
+- TURN_RIGHT
 - SHOW_OFF
 - CHESS_SETUP_ANSWER
 - GENERAL_CONVERSATION
@@ -566,8 +568,11 @@ Camera height and ear joint calibration discrepancies documented in the
 navigation repository remain outstanding; fixed lidar TF does not validate them.
 
 The same standard launch includes `k9_ros2_nav/ld06.launch.py` on Pi/all,
-starting the LD06 driver and its 20 cm self-return filter. It does not start them
+starting the LD06 driver and its self-return filter. It does not start them
 on Jetson. `enable_ld06:=false` skips both if they are already running.
+The filter cutoff is the `self_return_range_m` launch argument (default 0.20 m;
+for example `ros2 launch k9_system_pkg k9.launch.py platform:=pi
+self_return_range_m:=0.35`); widen it for the physical head/panel shadow.
 
 Normal distributed startup (in terminals with the same ROS domain/network setup):
 

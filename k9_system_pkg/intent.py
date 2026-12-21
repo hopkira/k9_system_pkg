@@ -32,6 +32,8 @@ class K9IntentNode(Node):
         "COME_HERE",
         "STAY",
         "TURN_ABOUT",
+        "TURN_LEFT",
+        "TURN_RIGHT",
         "SHOW_OFF",
         "ENROL_FACE",
         "ENROL_FACE_ANSWER",
@@ -170,6 +172,24 @@ class K9IntentNode(Node):
                     r"\btime for a walk\b",
                     r"\bgo for a walk\b",
                     r"\bcome on\b",
+                ],
+            ),
+            (
+                "TURN_LEFT",
+                [
+                    r"\bturn left\b",
+                    r"\bturn to (?:the )?left\b",
+                    r"\bleft turn\b",
+                    r"\brotate left\b",
+                ],
+            ),
+            (
+                "TURN_RIGHT",
+                [
+                    r"\bturn right\b",
+                    r"\bturn to (?:the )?right\b",
+                    r"\bright turn\b",
+                    r"\brotate right\b",
                 ],
             ),
             (

@@ -213,9 +213,17 @@ def launch_nodes(context):
 
     if platform in ('pi', 'all') and LaunchConfiguration(
             'enable_ld06').perform(context).lower() in ('true', '1', 'yes', 'on'):
-        nodes.append(IncludeLaunchDescription(PythonLaunchDescriptionSource(
-            os.path.join(get_package_share_directory('k9_ros2_nav'),
-                         'launch', 'ld06.launch.py'))))
+        nodes.append(IncludeLaunchDescription(
+            PythonLaunchDescriptionSource(
+                os.path.join(get_package_share_directory('k9_ros2_nav'),
+                             'launch', 'ld06.launch.py')
+            ),
+            launch_arguments={
+                'self_return_range_m': LaunchConfiguration(
+                    'self_return_range_m'
+                ),
+            }.items(),
+        ))
 
     # ------------------------------------------------------------------
     # Cliff detection - Raspberry Pi hardware only.
@@ -565,7 +573,13 @@ def generate_launch_description():
             description='Run floor filter with OAK on Jetson/all; false keeps only raw cloud'),
         DeclareLaunchArgument(
             'enable_ld06', default_value='true',
-            description='Launch LD06 and 20 cm filter on Pi/all; disable if already running'),
+            description='Launch LD06 and filter on Pi/all; disable if already running'),
+        DeclareLaunchArgument(
+            'self_return_range_m', default_value='0.20',
+            description=(
+                'LD06 self-return exclusion cutoff (m) applied to /scan; '
+                'widen for the physical head/panel shadow.'
+            )),
         DeclareLaunchArgument(
             'enable_tracker', default_value='true',
             description='Launch UWB acquisition and position estimation on Pi/all'),
