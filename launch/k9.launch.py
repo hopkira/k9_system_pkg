@@ -264,6 +264,23 @@ def launch_nodes(context):
                 )
             )
 
+    # Follow-me real target provider (UWB + LD06 fusion) and the heel
+    # controller run on the Pi alongside /scan, /odom and the safety gate.
+    if platform in ('pi', 'all') and LaunchConfiguration(
+            'enable_follow').perform(context).lower() in (
+                'true', '1', 'yes', 'on'):
+        for executable in ('follow_target_provider', 'follow_controller'):
+            nodes.append(
+                Node(
+                    package='k9_ros2_nav',
+                    executable=executable,
+                    name=executable,
+                    output='both',
+                    emulate_tty=True,
+                    arguments=['--ros-args', '--log-level', log_level],
+                )
+            )
+
     # Jetson owns the OAK-D Lite and its depth/point-cloud processing.
     if platform in ('jetson', 'all') and LaunchConfiguration(
             'enable_oak').perform(context).lower() in ('true', '1', 'yes', 'on'):
@@ -550,6 +567,9 @@ def launch_nodes(context):
                 name='k9_bt',
                 output='both',
                 emulate_tty=True,
+                parameters=[{
+                    'follow_me.right_offset_m': 0.75,
+                }],
                 arguments=[
                     '--ros-args',
                     '--log-level',
@@ -583,6 +603,12 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'enable_tracker', default_value='true',
             description='Launch UWB acquisition and position estimation on Pi/all'),
+        DeclareLaunchArgument(
+            'enable_follow', default_value='true',
+            description=(
+                'Launch UWB/LD06 follow target provider and heel controller '
+                'on Pi/all'
+            )),
         DeclareLaunchArgument(
             'enable_cliff',
             default_value='true',

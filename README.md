@@ -573,6 +573,24 @@ on Jetson. `enable_ld06:=false` skips both if they are already running.
 The filter cutoff is the `self_return_range_m` launch argument (default 0.20 m;
 for example `ros2 launch k9_system_pkg k9.launch.py platform:=pi
 self_return_range_m:=0.35`); widen it for the physical head/panel shadow.
+The LD06 filter also masks the measured forward blind wedge (`-58.7` to
+`+47.6 deg` in `base_laser`, survey_006) on both the real robot and simulator,
+so downstream users do not treat that sector as visible LD06 clear space.
+
+`enable_follow` (default true) starts `follow_target_provider` and
+`follow_controller` on Pi/all. The provider removes the UWB right-pocket
+offset using the tracked person heading, prefers fresh LD06 torso observations
+while visible and uses gated UWB position in the forward LD06 blind wedge, and
+publishes the person-centre target pose and smoothed velocity in `odom`
+(`/k9/follow/target_pose`, `/k9/follow/target_velocity`). The controller uses
+the validated sensor-loop defaults and drives through
+`twist_mux -> Collision Monitor -> drive_safety_gate`; `k9_bt` is started with
+a 0.75 m right standoff for sensor uncertainty. `command_path.launch.py`
+also starts `collision_scan_filter`, which masks the co-following person from
+the LD06 collision scan while a follow state is active; Collision Monitor
+consumes `/k9/safety_scan` and `/oak/obstacles` with the 1.5 s approach and
+hard-stop polygons. The tracker defaults to the survey_006-calibrated
+per-responder range biases.
 
 Normal distributed startup (in terminals with the same ROS domain/network setup):
 
