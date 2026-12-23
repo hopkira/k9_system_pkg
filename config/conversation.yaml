@@ -5,8 +5,22 @@ k9_conversation:
 
     accepted_intent: "GENERAL_CONVERSATION"
 
-    # Number of user/assistant exchanges retained.
+    # Number of user/assistant exchanges retained in the active session.
     max_history_turns: 8
+
+    # Recent exchanges retained in memory per recognised person across
+    # conversations (within this process lifetime).
+    max_person_history_turns: 6
+    max_people_in_memory: 32
+
+    # Local timezone used for deterministic time/date answers and context.
+    timezone_name: "Europe/London"
+
+    # Timeout for deterministic weather/calendar/garden service lookups.
+    service_timeout_seconds: 4.0
+
+    # Maximum in-process reminder duration.
+    max_timer_seconds: 86400.0
 
     # HTTP timeout, not desired generation duration.
     timeout_seconds: 30.0

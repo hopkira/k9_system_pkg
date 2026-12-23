@@ -1,139 +1,259 @@
 #!/usr/bin/env python3
-import os
+"""Garden and pond task recommendations driven by today's weather."""
+
 import csv
-from datetime import date, datetime
+from datetime import datetime
+import os
+import threading
+from zoneinfo import ZoneInfo
+
 from ament_index_python.packages import get_package_share_directory
 import rclpy
+from rclpy.executors import SingleThreadedExecutor
 from rclpy.node import Node
 
-from k9_interfaces_pkg.srv import GetGardenTasks, GetWeatherProfile  # assumes both srv files exist
+from k9_interfaces_pkg.srv import GetGardenTasks, GetWeatherProfile
+
 
 def to_int_or_none(value):
     try:
-        return int(value) if value.strip() else None
+        return int(value) if str(value).strip() else None
     except ValueError:
         return None
 
+
+class WeatherClientBridge:
+    """Call the weather service without blocking this node's executor."""
+
+    def __init__(self, timeout_sec=4.0):
+        self.timeout_sec = float(timeout_sec)
+        self.node = rclpy.create_node('garden_weather_client')
+        self.client = self.node.create_client(
+            GetWeatherProfile,
+            '/get_weather_profile',
+        )
+        self.executor = SingleThreadedExecutor()
+        self.executor.add_node(self.node)
+        self._closed = False
+        self._thread = threading.Thread(
+            target=self._spin,
+            daemon=True,
+        )
+        self._thread.start()
+
+    def _spin(self):
+        try:
+            self.executor.spin()
+        except Exception:
+            pass
+
+    def call_home_weather(self):
+        if not self.client.wait_for_service(timeout_sec=1.0):
+            return None
+        request = GetWeatherProfile.Request()
+        request.location = 'home'
+        future = self.client.call_async(request)
+        event = threading.Event()
+
+        def _done(_future):
+            event.set()
+
+        future.add_done_callback(_done)
+        if not event.wait(self.timeout_sec):
+            return None
+        try:
+            return future.result()
+        except Exception:
+            return None
+
+    def destroy(self):
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            self.executor.shutdown()
+        except Exception:
+            pass
+        try:
+            self.client.destroy()
+        except Exception:
+            pass
+        try:
+            self.node.destroy_node()
+        except Exception:
+            pass
+
+
 class GardenTaskServiceNode(Node):
     def __init__(self):
-        super().__init__("task_service")
+        super().__init__('task_service')
 
-        # Load tasks once from CSV
-        assets_dir = os.path.join(get_package_share_directory('k9_system_pkg'), 'assets')
-        csv_file = os.path.join(assets_dir, "Garden_and_Pond_Tasks.csv")
-        self.tasks = self.load_tasks(csv_file)
+        self.timezone = ZoneInfo('Europe/London')
+        self.tasks = self.load_tasks(self.find_tasks_file())
+        self.weather_bridge = WeatherClientBridge()
 
-        # Create service
-        self.srv = self.create_service(GetGardenTasks, "get_tasks", self.handle_get_tasks)
+        self.srv = self.create_service(
+            GetGardenTasks,
+            '/get_tasks',
+            self.handle_get_tasks,
+        )
 
-        # Client for weather service
-        self.weather_client = self.create_client(GetWeatherProfile, "get_weather_profile")
+        self.get_logger().info(
+            f'Task service ready with {len(self.tasks)} task rows.'
+        )
 
-        self.get_logger().info("Task service ready.")
+    def find_tasks_file(self):
+        assets_dir = os.path.join(
+            get_package_share_directory('k9_system_pkg'),
+            'assets',
+        )
+        csv_file = os.path.join(
+            assets_dir,
+            'Garden_and_Pond_Tasks.csv',
+        )
+        if os.path.exists(csv_file):
+            return csv_file
+        fallback = os.path.join(
+            os.path.dirname(os.path.dirname(__file__)),
+            'assets',
+            'Garden_and_Pond_Tasks.csv',
+        )
+        return fallback
 
     def load_tasks(self, filepath):
         tasks = []
-        with open(filepath, newline="", encoding="utf-8-sig") as f:
-            reader = csv.DictReader(f)
+        if not os.path.exists(filepath):
+            self.get_logger().error(
+                f'Garden task data file not found: {filepath}'
+            )
+            return tasks
+        with open(filepath, newline='', encoding='utf-8-sig') as handle:
+            reader = csv.DictReader(handle)
+            if not reader.fieldnames:
+                return tasks
             for row in reader:
-                months = [month for month in reader.fieldnames[4:] if row[month].strip()]
+                months = [
+                    month
+                    for month in reader.fieldnames[4:]
+                    if month and str(row.get(month, '')).strip()
+                ]
                 task = {
-                    "name": row["Task"],
-                    "low_c": to_int_or_none(row["Low_C"]),
-                    "high_c": to_int_or_none(row["High_C"]),
-                    "rain": bool(to_int_or_none(row["Rain"]) or 0),
-                    "months": months,
+                    'name': str(row.get('Task', '')).strip(),
+                    'low_c': to_int_or_none(row.get('Low_C', '')),
+                    'high_c': to_int_or_none(row.get('High_C', '')),
+                    'rain': bool(
+                        to_int_or_none(row.get('Rain', '')) or
+                        str(row.get('Rain', '')).strip()
+                    ),
+                    'months': months,
                 }
-                tasks.append(task)
+                if task['name']:
+                    tasks.append(task)
         return tasks
 
     def handle_get_tasks(self, request, response):
-        # 1. Get weather profile for 'home'
-        weather = self.call_weather_service("home")
-        if not weather:
-            self.get_logger().warn("No weather data, returning empty task list")
+        del request
+        weather = self.weather_bridge.call_home_weather()
+        if weather is None or not weather.hours:
+            self.get_logger().warn(
+                'No weather data, returning empty task list'
+            )
             response.summaries = []
             return response
 
-        # 2. Work out suitable tasks
-        today = date.today()
-        todays_month = today.strftime("%B")
+        now = datetime.now(self.timezone)
+        today_month = now.strftime('%B')
+        today_iso = now.date().isoformat()
+        hours = list(weather.hours)
+        temps = list(weather.feels_like)
+        precip = list(weather.precip)
+        dates = list(getattr(weather, 'dates', []) or [])
 
         suitable_tasks_by_hour = {}
-        for hour, temp, precip in zip(weather.hours, weather.feels_like, weather.precip):
-            raining = precip > 0.0
+        for index, (hour, temp, amount) in enumerate(
+            zip(hours, temps, precip)
+        ):
+            if dates and index < len(dates) and dates[index] != today_iso:
+                continue
+            raining = float(amount) > 0.0
             suitable_tasks = []
             for task in self.tasks:
-                if todays_month in task["months"] and task["rain"] == raining:
-                    if (task["low_c"] is None or task["low_c"] <= temp) and (
-                        task["high_c"] is None or task["high_c"] >= temp
-                    ):
-                        suitable_tasks.append(task["name"])
-            suitable_tasks_by_hour[hour] = suitable_tasks or []
+                if today_month not in task['months']:
+                    continue
+                if task['rain'] != raining:
+                    continue
+                if task['low_c'] is not None and task['low_c'] > temp:
+                    continue
+                if task['high_c'] is not None and task['high_c'] < temp:
+                    continue
+                suitable_tasks.append(task['name'])
+            suitable_tasks_by_hour[int(hour)] = suitable_tasks
 
-        # 3. Summarise without redundancy
-        summaries = self.make_summary(suitable_tasks_by_hour)
-
-        response.summaries = summaries
+        response.summaries = self.make_summary(
+            suitable_tasks_by_hour,
+            current_hour=now.hour,
+        )
         return response
 
-    def call_weather_service(self, location: str):
-        if not self.weather_client.wait_for_service(timeout_sec=2.0):
-            self.get_logger().error("Weather service not available")
-            return None
-
-        req = GetWeatherProfile.Request()
-        req.location = location
-        future = self.weather_client.call_async(req)
-        rclpy.spin_until_future_complete(self, future)
-
-        if future.result() is None:
-            self.get_logger().error("Weather service call failed")
-            return None
-        return future.result()
-
-    def make_summary(self, suitable_tasks_by_hour):
+    def make_summary(self, suitable_tasks_by_hour, current_hour=None):
+        if current_hour is None:
+            current_hour = datetime.now(self.timezone).hour
         mentioned_tasks = set()
         summary_lines = []
-        current_hour = datetime.now().hour
+        if not suitable_tasks_by_hour:
+            return summary_lines
+        last_hour = max(suitable_tasks_by_hour)
 
         for hour in sorted(suitable_tasks_by_hour):
             if hour < current_hour:
                 continue
-            tasks_this_hour = [t for t in suitable_tasks_by_hour[hour] if t not in mentioned_tasks]
+            tasks_this_hour = [
+                task
+                for task in suitable_tasks_by_hour[hour]
+                if task not in mentioned_tasks
+            ]
             if not tasks_this_hour:
                 continue
             mentioned_tasks.update(tasks_this_hour)
 
-            # Determine time string
             if hour == current_hour:
-                time_str = "now"
+                time_str = 'now'
             else:
-                # Look ahead for same tasks in contiguous hours
-                next_hours = range(hour + 1, max(suitable_tasks_by_hour.keys()) + 1)
                 until_hour = None
-                for nh in next_hours:
-                    if any(t in suitable_tasks_by_hour[nh] for t in tasks_this_hour):
-                        until_hour = nh
+                for next_hour in range(hour + 1, last_hour + 1):
+                    if any(
+                        task in suitable_tasks_by_hour.get(next_hour, [])
+                        for task in tasks_this_hour
+                    ):
+                        until_hour = next_hour
                     else:
                         break
                 if until_hour:
-                    time_str = f"{hour}:00 until {until_hour}:00"
+                    time_str = f'{hour}:00 until {until_hour}:00'
                 else:
-                    time_str = f"{hour}:00"
-
-            summary_lines.append(f"{', '.join(tasks_this_hour)} can be done from {time_str}")
-
+                    time_str = f'{hour}:00'
+            summary_lines.append(
+                f"{', '.join(tasks_this_hour)} can be done from {time_str}"
+            )
         return summary_lines
+
+    def destroy_node(self):
+        self.weather_bridge.destroy()
+        return super().destroy_node()
 
 
 def main(args=None):
     rclpy.init(args=args)
     node = GardenTaskServiceNode()
-    rclpy.spin(node)
-    node.destroy_node()
-    rclpy.shutdown()
+    try:
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
-if __name__ == "__main__":
+if __name__ == '__main__':
     main()

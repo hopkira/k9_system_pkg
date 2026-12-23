@@ -9,6 +9,11 @@ k9_rag:
     candidate_count: 5
     min_embedding_score: 0.3
 
+    # Second-stage reranker acceptance threshold. If the best candidate is
+    # below this, return no memory so normal conversation can answer from
+    # general knowledge instead of forcing an irrelevant memory.
+    min_reranker_score: 0.5
+
     query_instruction: >-
       Retrieve relevant passages from K9's long-term memory that help answer
       the user's question.

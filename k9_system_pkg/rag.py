@@ -36,9 +36,11 @@ class K9RagNode(Node):
         self.declare_parameter("collection_name", "k9_ltm_qwen3_4b")
         self.declare_parameter("candidate_count", 5)
         self.declare_parameter("min_embedding_score", 0.30)
+        self.declare_parameter("min_reranker_score", 0.50)
         self.declare_parameter(
             "query_instruction",
-            "Retrieve relevant passages from K9's long-term memory that help answer the user's question.",
+            "Retrieve relevant passages from K9's long-term memory "
+            "that help answer the user's question.",
         )
 
         self.declare_parameter(
@@ -69,6 +71,9 @@ class K9RagNode(Node):
         )
         self.min_embedding_score = float(
             self.get_parameter("min_embedding_score").value
+        )
+        self.min_reranker_score = float(
+            self.get_parameter("min_reranker_score").value
         )
         self.query_instruction = str(
             self.get_parameter("query_instruction").value
@@ -471,6 +476,19 @@ class K9RagNode(Node):
                 )
                 best["reranker_score"] = None
                 final_score = float(best["embedding_score"])
+
+            if best.get("reranker_score") is not None:
+                final_score = float(best["reranker_score"])
+                if final_score < self.min_reranker_score:
+                    self.get_logger().info(
+                        "RAG: best reranker score below threshold "
+                        f"({final_score:.3f} < "
+                        f"{self.min_reranker_score:.3f}): "
+                        f"{query[:80]}"
+                    )
+                    response.success = True
+                    response.error = ""
+                    return response
 
             metadata = dict(best["metadata"])
             metadata["embedding_score"] = round(

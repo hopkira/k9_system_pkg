@@ -1,143 +1,239 @@
+#!/usr/bin/env python3
+"""Google Calendar read/reminder node for K9."""
+
+from datetime import datetime, time as dt_time
+from zoneinfo import ZoneInfo
+
 import rclpy
+from rclpy.action import ActionClient
 from rclpy.node import Node
-from std_msgs.msg import String
 from std_srvs.srv import Trigger
-import datetime
-from datetime import timezone
-import pytz
-import dateutil.parser
+
+from k9_interfaces_pkg.action import SpeakText
 from k9_system_pkg import calendar_helper as cal
 
-# ROS2 Calendar Node
+
+# Start node and speak reminders on a timer:
+# ros2 run k9_system_pkg calendar --ros-args -p check_interval:=60
 #
-# Start node and speak reminder every 60 seconds:
-# ros2 run k9_system_pkg calendar_node --ros-args -p check_interval:=60
-#
-# Speak today's appointments:
+# Ask for today's appointments:
 # ros2 service call /get_today_appointments std_srvs/srv/Trigger
 #
-# Speak the next appointment:
+# Ask for the next appointment:
 # ros2 service call /get_next_appointment std_srvs/srv/Trigger
-#
+
 
 class CalendarNode(Node):
     def __init__(self):
         super().__init__('calendar_node')
 
-        # Declare configurable parameter for interval
         self.declare_parameter('check_interval', 150)
-        interval = self.get_parameter('check_interval').get_parameter_value().integer_value
-        self.get_logger().info(f"Interval is set to {interval} seconds.")
+        self.declare_parameter('timezone_name', 'Europe/London')
+        self.declare_parameter('speech_priority', 80)
+        interval = int(
+            self.get_parameter('check_interval').value
+        )
+        self.timezone_name = str(
+            self.get_parameter('timezone_name').value
+        )
+        self.speech_priority = int(
+            self.get_parameter('speech_priority').value
+        )
+        self.get_logger().info(
+            f'Calendar check interval is {interval} seconds.'
+        )
 
-        # Publisher to TTS topic
-        self.tts_pub = self.create_publisher(String, 'tts_input', 10)
+        self.timezone = ZoneInfo(self.timezone_name)
+        self.tts_client = ActionClient(
+            self,
+            SpeakText,
+            '/voice/speak',
+        )
+        self.timer = self.create_timer(
+            max(1.0, float(interval)),
+            self.check_calendar,
+        )
 
-        # Timer to check calendar
-        self.timer = self.create_timer(interval, self.check_calendar)
-
-        # Services
-        self.srv_today = self.create_service(Trigger, 'get_today_appointments', self.get_today_appointments)
-        self.srv_next = self.create_service(Trigger, 'get_next_appointment', self.get_next_appointment)
+        # Services only return text; callers (conversation/handlers) decide
+        # whether to speak it.
+        self.srv_today = self.create_service(
+            Trigger,
+            '/get_today_appointments',
+            self.get_today_appointments,
+        )
+        self.srv_next = self.create_service(
+            Trigger,
+            '/get_next_appointment',
+            self.get_next_appointment,
+        )
 
         self.warned_events = set()
-        self.timezone = pytz.timezone('Europe/London')
         self.get_logger().info('Calendar node started.')
 
+    def parse_event_time(self, value):
+        text = str(value).strip()
+        if len(text) == 10:
+            return datetime.strptime(text, '%Y-%m-%d').replace(
+                tzinfo=self.timezone
+            )
+        if text.endswith('Z'):
+            text = text[:-1] + '+00:00'
+        parsed = datetime.fromisoformat(text)
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=self.timezone)
+        return parsed.astimezone(self.timezone)
+
     def check_calendar(self):
-        self.get_logger().debug("Timer fired -checking calendar..")
+        self.get_logger().debug('Timer fired - checking calendar...')
         try:
             events = cal.get_upcoming_events(max_results=3)
             if not events:
-                self.get_logger().debug("No upcoming events found.")
-            else:
-                self.get_logger().debug(f"Found {len(events)} upcoming events.")
-            now = datetime.datetime.now(self.timezone)
+                self.get_logger().debug('No upcoming events found.')
+                return
+            now = datetime.now(self.timezone)
             for summary, start_str in events:
-                start_time = dateutil.parser.parse(start_str).astimezone(self.timezone)
+                start_time = self.parse_event_time(start_str)
                 time_to_event = (start_time - now).total_seconds()
-
-                if 0 < time_to_event < 305 and start_str not in self.warned_events:
-                    self.warned_events.add(start_str)
-                    time_to_meet = round(time_to_event/60)
-                    message = f"You have {summary} in {time_to_meet} minutes: {summary}."
+                event_key = (summary, start_str)
+                if 0 < time_to_event < 305 and event_key not in self.warned_events:
+                    self.warned_events.add(event_key)
+                    minutes = max(1, round(time_to_event / 60))
+                    message = (
+                        f'You have {summary} in {minutes} minutes.'
+                    )
                     self.publish_tts(message)
-
-        except Exception as e:
-            self.get_logger().error(f"Error checking calendar: {e}")
+        except Exception as exc:
+            self.get_logger().error(
+                f'Error checking calendar: {exc}'
+            )
 
     def publish_tts(self, text):
-        msg = String()
-        msg.data = text
-        self.tts_pub.publish(msg)
-        self.get_logger().info(f"Published to tts_input: {text}")
+        if not self.tts_client.server_is_ready():
+            self.get_logger().warning(
+                'Cannot speak calendar reminder: /voice/speak unavailable'
+            )
+            return
+        goal = SpeakText.Goal()
+        goal.text = str(text)
+        goal.owner = 'calendar'
+        goal.priority = self.speech_priority
+        goal.interrupt_lower_priority = False
+        goal.clear_lower_priority = False
+        future = self.tts_client.send_goal_async(goal)
+        future.add_done_callback(self._speech_goal_done)
+        self.get_logger().info(f'Calendar reminder queued: {text}')
+
+    def _speech_goal_done(self, future):
+        try:
+            handle = future.result()
+            if handle is None or not handle.accepted:
+                self.get_logger().warning(
+                    'Calendar reminder speech goal was rejected'
+                )
+        except Exception as exc:
+            self.get_logger().warning(
+                f'Calendar reminder speech goal failed: {exc}'
+            )
 
     def get_today_appointments(self, request, response):
+        del request
         try:
-            now = datetime.datetime.now(self.timezone)
-            end_of_day = now.replace(hour=23, minute=59, second=59, microsecond=999999)
-
+            now = datetime.now(self.timezone)
+            end_of_day = datetime.combine(
+                now.date(),
+                dt_time(23, 59, 59),
+                tzinfo=self.timezone,
+            )
             events = cal.get_upcoming_events(max_results=20)
             events_today = [
-                (s, t) for s, t in events
-                if dateutil.parser.parse(t).astimezone(self.timezone) <= end_of_day
+                (summary, start)
+                for summary, start in events
+                if self.parse_event_time(start) <= end_of_day
             ]
 
             if not events_today:
                 response.success = True
-                response.message = "You have no meetings for the rest of today."
+                response.message = (
+                    'You have no meetings for the rest of today.'
+                )
             else:
-                sentence = self.format_event_list(events_today)
                 response.success = True
-                response.message = sentence
-                self.publish_tts(sentence)
-
-        except Exception as e:
+                response.message = self.format_event_list(events_today)
+        except Exception as exc:
             response.success = False
-            response.message = f"Error fetching today’s appointments: {e}"
-
+            response.message = (
+                f"Error fetching today's appointments: {exc}"
+            )
         return response
 
     def get_next_appointment(self, request, response):
+        del request
         try:
             events = cal.get_upcoming_events(max_results=1)
             if not events:
-                sentence = "You have no upcoming meetings."
                 response.success = True
-                response.message = sentence
+                response.message = 'You have no upcoming meetings.'
             else:
                 summary, start = events[0]
-                sentence = self.format_event(summary, start)
                 response.success = True
-                response.message = sentence
-
-            self.publish_tts(response.message)
-        except Exception as e:
+                response.message = self.format_event(summary, start)
+        except Exception as exc:
             response.success = False
-            response.message = f"Error fetching next appointment: {e}"
-
+            response.message = (
+                f'Error fetching next appointment: {exc}'
+            )
         return response
 
     def format_event(self, summary, start):
-        dt = dateutil.parser.parse(start).astimezone(self.timezone)
-        spoken_time = dt.strftime('%I:%M %p').lstrip("0").replace(':00', '')  # e.g., '10:00 AM' → '10 AM'
-        spoken_time = spoken_time.replace('AM', 'a.m.').replace('PM', 'p.m.')
-        return f"You have {summary} at {spoken_time}."
+        text = str(start).strip()
+        dt = self.parse_event_time(text)
+        if len(text) == 10:
+            when = f"on {dt.day} {dt.strftime('%B')}"
+        else:
+            spoken_time = self._spoken_time(dt)
+            now = datetime.now(self.timezone)
+            if dt.date() == now.date():
+                when = f'at {spoken_time}'
+            else:
+                when = (
+                    f"on {dt.strftime('%A')} at {spoken_time}"
+                )
+        return f'You have {summary} {when}.'
+
+    @staticmethod
+    def _spoken_time(dt):
+        hour = dt.hour % 12 or 12
+        suffix = 'a.m.' if dt.hour < 12 else 'p.m.'
+        if dt.minute == 0:
+            return f'{hour} {suffix}'
+        return f'{hour}:{dt.minute:02d} {suffix}'
 
     def format_event_list(self, events):
-        sentences = []
-        for summary, start in events:
-            sentences.append(self.format_event(summary, start))
-        return " ".join(sentences)
+        return ' '.join(
+            self.format_event(summary, start)
+            for summary, start in events
+        )
+
+    def destroy_node(self):
+        try:
+            self.tts_client.destroy()
+        except Exception:
+            pass
+        return super().destroy_node()
 
 
 def main(args=None):
     rclpy.init(args=args)
     node = CalendarNode()
-    rclpy.spin(node)
-    node.destroy_node()
-    rclpy.shutdown()
+    try:
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == '__main__':
     main()
-

@@ -50,6 +50,10 @@ JETSON_NODES = [
     'face_tracker',
     'face_recogniser',
     'k9_rag',
+    'k9_memory',
+    'weather',
+    'calendar',
+    'garden',
 ]
 
 def k9_venv_environment():
@@ -406,6 +410,23 @@ def launch_nodes(context):
             )
 
             node_args['additional_env'] = rag_env
+
+        elif name == 'k9_memory':
+
+            node_args['parameters'] = [
+                os.path.join(
+                    k9_system_share,
+                    'config',
+                    'memory.yaml',
+                )
+            ]
+            node_args['additional_env'] = k9_venv_environment()
+
+        elif name in ('weather', 'calendar', 'garden'):
+
+            # Weather/calendar use Python packages installed alongside the
+            # K9 Ollama/RAG environment (requests, google-api-client, etc.).
+            node_args['additional_env'] = k9_venv_environment()
 
         elif name == 'eye_camera':
 

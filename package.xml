@@ -13,6 +13,7 @@
   <!-- ROS dependencies -->
   <depend>rclpy</depend>
   <depend>rcl_interfaces</depend>
+  <depend>sensor_msgs</depend>
   <depend>std_msgs</depend>
   <depend>k9_interfaces_pkg</depend>
   <depend>std_srvs</depend>

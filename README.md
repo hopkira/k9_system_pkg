@@ -311,11 +311,17 @@ testing.
 
 The classifier is intentionally layered:
 
-1. Context-specific interpretation, currently chess setup.
-2. High-confidence executive command rules.
-3. Conservative `GENERAL_CONVERSATION` fallback.
+1. Global safety/conversation commands.
+2. Context-specific interpretation (chess setup, face enrolment).
+3. Whole-utterance executive command rules.
+4. Conservative `GENERAL_CONVERSATION` fallback.
 
-This prevents an uncertain sentence from unexpectedly moving the robot.
+Executive commands now use anchored `fullmatch` patterns after optional
+polite framing, rather than matching keywords anywhere in a sentence. This
+prevents questions such as “What is a U-turn?”, “How do I play chess?”,
+“Do you remember me?” or “Can you follow instructions?” from starting robot
+motion. `test/test_intent_logic.py` includes all 100 audit questions as a
+routing regression set.
 
 ### IntentResult.msg
 
@@ -339,7 +345,12 @@ Fields in k9_interfaces:
 - TURN_LEFT
 - TURN_RIGHT
 - SHOW_OFF
+- ENROL_FACE
+- ENROL_FACE_ANSWER
+- ENROL_FACE_CANCEL
 - CHESS_SETUP_ANSWER
+- CHESS_RESIGN
+- CHESS_DRAW_OFFER
 - GENERAL_CONVERSATION
 
 ### Context topic
@@ -519,18 +530,86 @@ Now another "K9" should generate one more event.
 
 No direct service call from HotwordNode to SpeechToText is required.
 
+## Conversation
+
+`conversation` receives BT-authorised text on `/conversation/request`.
+Before calling Ollama it runs deterministic handlers for:
+
+- local time/date/day/relative dates and countdowns;
+- small arithmetic, percentages, miles/km conversion and simple letter counts;
+- weather (today/tomorrow) and rain/temperature questions;
+- today's or the next Google Calendar appointment;
+- today's garden/pond tasks;
+- simple "remind me in N minutes" / "set a timer for N minutes";
+- repeating the last response; and
+- battery voltage questions.
+
+Every LLM request receives a temporary `CURRENT RUNTIME CONTEXT` system
+message containing the local timestamp, timezone, currently recognised speaker
+(identity, relationship and preferred address) and available battery
+telemetry. It is not stored in conversation history.
+
+Conversation sessions also retain a bounded in-memory record of the last
+`max_person_history_turns` exchanges per recognised person
+(`max_people_in_memory` caps the table) as a fallback when the persistent
+memory service is unavailable. When the service is running, conversation
+exchanges are written to `k9_memory` and earlier sessions are retrieved from
+SQLite/ChromaDB instead; `/conversation/reset` clears the active session
+history but not persistent long-term memory.
+
+## Persistent Memory
+`k9_memory` stores conversations and explicit facts in
+`~/k9_data/k9_memory.sqlite3` (SQLite WAL + optional FTS5) and maintains a
+rebuildable Chroma vector index at `~/k9_data/chroma_memory` using the local
+`qwen3-embedding:0.6b` Ollama model. Services:
+
+- `/memory/retrieve` — returns recent exchanges and relevant active facts.
+- `/memory/record` — stores an exchange or a fact; facts supersede older
+  active values while preserving history.
+- `/memory/forget` — deletes one memory, the last exchange, or all memories
+  for a recognised person.
+
+Explicit phrases such as “Remember that my favourite colour is blue” are
+stored deterministically. “Forget everything you know about me” clears that
+person's stored memories. General implicit fact extraction from unscripted
+conversation is not enabled yet.
+
+Configuration lives in `config/memory.yaml`. The full RAG path is still
+failure-tolerant: `rag.py` applies `min_reranker_score` (default 0.5) before
+returning a static knowledge document, and normal conversation proceeds without
+it when no relevant memory clears the threshold.
+
+## Weather
+`weather` caches Met Office hourly forecasts for `home`, `coatham` and `london`
+and serves `/get_weather_profile`. It runs on Jetson/all via `k9.launch.py`,
+fetches in a background thread, and keeps today and tomorrow 08:00-20:00.
+`MET_API_KEY` may come from `k9_system_pkg.my_secrets` or the environment.
+If credentials are unavailable the service returns empty arrays rather than
+crashing the node.
+
+## Garden Tasks
+`garden` serves `/get_tasks`, loads
+`assets/Garden_and_Pond_Tasks.csv`, filters today's UK date and weather from
+`/get_weather_profile`, and returns suitable task summaries.
+
 ## Calendar
-A node that works with Google Calendar. It offers two services that announce the next appointment or the whole day's worth of appointments - or if there is an appointment in the next five minutes it will provide a reminder. Uses the topic subscribed to by the Voice node to make the announcements verbal.
+`calendar` serves `/get_today_appointments` and `/get_next_appointment` with
+text responses (the caller decides whether to speak them). It checks upcoming
+events on its timer and sends five-minute reminders through the
+`/voice/speak` `SpeakText` action. Credentials can be supplied with
+`K9_CALENDAR_TOKEN` or installed at `assets/token.pickle`.
 
 ## K9 Client
 Provides a simple set of Python classes that wrap these ROS2 Nodes. The objects and interfaces are generally identical to
 those used on the non-ROS version of K9 and can be used to write simple programs without knowledge of ROS.
 
-## Context
-This node aggregates information received from other nodes and publishes a context message.
+## Context (legacy, not launched)
+This node aggregates information received from other nodes and publishes a
+context message. It predates the current conversation/behaviour-tree path and
+is not part of the standard launch.
 
-## Ollama Wrap
-This node wraps generative LLMs so that a message in English can be turned into a phrase that K9 might say.
+## Ollama Wrap (legacy, not launched)
+This node wraps generative LLMs so that a message in English can be turned into a phrase that K9 might say. The active conversation path uses `conversation` and `/conversation/request` instead.
 
 
 ## Shared hardware robot description

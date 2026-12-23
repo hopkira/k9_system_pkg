@@ -13,6 +13,8 @@ setup(
         ('share/' + package_name, ['package.xml']),
         (os.path.join('share', package_name, 'launch'), glob('launch/*.launch.py')),
         (os.path.join("share", package_name, "config"), glob("config/*.yaml")),
+        (os.path.join("share", package_name, "assets"),
+         glob("assets/*.csv") + glob("assets/*.pickle")),
     ],
     install_requires=['setuptools',
                       'ollama',
@@ -48,6 +50,7 @@ setup(
             'conversation = k9_system_pkg.conversation_node:main',
             'eye_camera = k9_system_pkg.eye_camera_node:main',
             'k9_rag = k9_system_pkg.rag:main',
+            'k9_memory = k9_system_pkg.memory_node:main',
         ],
     },
 )

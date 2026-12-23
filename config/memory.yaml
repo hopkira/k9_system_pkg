@@ -1,0 +1,17 @@
+k9_memory:
+  ros__parameters:
+    database_path: "~/k9_data/k9_memory.sqlite3"
+    chroma_path: "~/k9_data/chroma_memory"
+    collection_name: "k9_memory_qwen3_06b"
+
+    # Reuse the existing local Ollama embedding model.
+    embed_model: "qwen3-embedding:0.6b"
+    ollama_host: "http://127.0.0.1:11434"
+
+    # Always include up to this many recent exchanges from earlier sessions.
+    recent_exchange_count: 4
+
+    # Candidate counts for hybrid SQLite FTS + Chroma retrieval.
+    vector_candidate_count: 10
+    default_max_results: 5
+    max_fact_candidates: 50
