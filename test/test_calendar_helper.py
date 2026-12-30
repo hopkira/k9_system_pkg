@@ -70,6 +70,26 @@ class CalendarHelperTest(unittest.TestCase):
             ],
         )
 
+    def test_two_day_context_formatter(self):
+        from datetime import timezone
+        events = [
+            ("Dentist", "2026-12-30T14:00:00+00:00"),
+            ("New Year prep", "2026-12-31"),
+            ("Next week", "2027-01-05T09:00:00+00:00"),
+        ]
+        text = cal.format_two_day_context(
+            events,
+            now=datetime.datetime(
+                2026, 12, 30, 12, 0,
+                tzinfo=timezone.utc,
+            ),
+            timezone_name="Europe/London",
+        )
+        self.assertEqual(
+            text,
+            "Today: 14:00 Dentist. Tomorrow: New Year prep (all day).",
+        )
+
     def test_max_results_is_applied(self):
         events = cal.parse_upcoming_events(
             SAMPLE_ICS,

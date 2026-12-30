@@ -7,7 +7,14 @@ from zoneinfo import ZoneInfo
 import rclpy
 from rclpy.action import ActionClient
 from rclpy.node import Node
+from rclpy.qos import (
+    DurabilityPolicy,
+    HistoryPolicy,
+    QoSProfile,
+    ReliabilityPolicy,
+)
 from std_srvs.srv import Trigger
+from std_msgs.msg import String
 
 from k9_interfaces_pkg.action import SpeakText
 from k9_system_pkg import calendar_helper as cal
@@ -30,6 +37,7 @@ class CalendarNode(Node):
         self.declare_parameter('check_interval', 150)
         self.declare_parameter('timezone_name', 'Europe/London')
         self.declare_parameter('speech_priority', 80)
+        self.declare_parameter('context_topic', '/calendar/context')
         interval = int(
             self.get_parameter('check_interval').value
         )
@@ -44,6 +52,17 @@ class CalendarNode(Node):
         )
 
         self.timezone = ZoneInfo(self.timezone_name)
+        latched_qos = QoSProfile(
+            history=HistoryPolicy.KEEP_LAST,
+            depth=1,
+            reliability=ReliabilityPolicy.RELIABLE,
+            durability=DurabilityPolicy.TRANSIENT_LOCAL,
+        )
+        self.context_pub = self.create_publisher(
+            String,
+            str(self.get_parameter('context_topic').value),
+            latched_qos,
+        )
         self.tts_client = ActionClient(
             self,
             SpeakText,
@@ -52,6 +71,10 @@ class CalendarNode(Node):
         self.timer = self.create_timer(
             max(1.0, float(interval)),
             self.check_calendar,
+        )
+        self._initial_timer = self.create_timer(
+            0.5,
+            self._initial_context_refresh,
         )
 
         # Services only return text; callers (conversation/handlers) decide
@@ -70,6 +93,13 @@ class CalendarNode(Node):
         self.warned_events = set()
         self.get_logger().info('Calendar node started.')
 
+    def _initial_context_refresh(self):
+        timer = getattr(self, '_initial_timer', None)
+        if timer is not None:
+            timer.cancel()
+            self._initial_timer = None
+        self.check_calendar()
+
     def parse_event_time(self, value):
         text = str(value).strip()
         if len(text) == 10:
@@ -83,17 +113,26 @@ class CalendarNode(Node):
             parsed = parsed.replace(tzinfo=self.timezone)
         return parsed.astimezone(self.timezone)
 
+    def _publish_context(self, events, now):
+        text = cal.format_two_day_context(
+            events,
+            now=now,
+            timezone_name=self.timezone_name,
+        )
+        self.context_pub.publish(String(data=text))
+
     def check_calendar(self):
         self.get_logger().debug('Timer fired - checking calendar...')
         try:
             events = cal.get_upcoming_events(
-                max_results=3,
+                max_results=100,
                 timezone_name=self.timezone_name,
             )
+            now = datetime.now(self.timezone)
+            self._publish_context(events, now)
             if not events:
                 self.get_logger().debug('No upcoming events found.')
                 return
-            now = datetime.now(self.timezone)
             for summary, start_str in events:
                 start_time = self.parse_event_time(start_str)
                 time_to_event = (start_time - now).total_seconds()

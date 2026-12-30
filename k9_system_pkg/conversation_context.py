@@ -439,11 +439,77 @@ def is_repeat_request(text: str) -> bool:
     }
 
 
+def format_internet_answer(
+    available: Optional[bool],
+) -> str:
+    if available is None:
+        return "I do not have current internet status information."
+    if available:
+        return "Affirmative. I am connected to the internet."
+    return "Negative. I am not connected to the internet."
+
+
+def _health_aspect(query: str) -> Optional[str]:
+    camera_patterns = [
+        r"(?:are|is) (?:all )?(?:your|the) cameras?"
+        r"(?: (?:working|functioning|ok|okay|online|healthy))?",
+        r"do (?:all )?(?:your|the) cameras work",
+        r"are (?:all )?(?:your|the) cameras working",
+    ]
+    if any(re.fullmatch(pattern, query) for pattern in camera_patterns):
+        return "cameras"
+
+    error_patterns = [
+        r"(?:are there|do you have|have you had|what) (?:any )?"
+        r"(?:system )?(?:warnings?|errors?|problems?|faults?)"
+        r"(?: (?:or|and) (?:warnings?|errors?))?"
+        r"(?: (?:since|after) startup)?",
+        r"(?:any )?(?:warnings?|errors?|problems?|faults?)"
+        r"(?: (?:since|after) startup)?",
+        r"what(?:'s| is) wrong(?: with the system)?",
+    ]
+    if any(re.fullmatch(pattern, query) for pattern in error_patterns):
+        return "errors"
+
+    general_patterns = [
+        r"(?:what(?: is|'s)? )?(?:your |the )?system health"
+        r"(?: status)?",
+        r"what(?: is|'s)? your (?:health|status)",
+        r"how healthy are you",
+        r"are you (?:healthy|working properly|functioning properly)",
+        r"is everything (?:ok|okay|working|working properly|"
+        r"functioning|healthy)",
+    ]
+    if any(re.fullmatch(pattern, query) for pattern in general_patterns):
+        return "general"
+    return None
+
+
 def deterministic_local_query(text: str) -> Optional[Dict[str, object]]:
     """Recognise questions that need a live local service or telemetry."""
     query = clean_query(text)
     if not query:
         return None
+
+    if re.fullmatch(
+        r"(?:what are you doing(?: right)?|"
+        r"what(?:'s| is) your current activity)",
+        query,
+    ):
+        return {"kind": "activity"}
+
+    if re.fullmatch(
+        r"(?:are you )?(?:connected to|on|using) the internet|"
+        r"are you online|"
+        r"do you have internet(?: access)?|"
+        r"is the internet (?:available|working|connected)",
+        query,
+    ):
+        return {"kind": "internet"}
+
+    health_aspect = _health_aspect(query)
+    if health_aspect is not None:
+        return {"kind": "health", "aspect": health_aspect}
 
     # Weather and forecast.  Accept both word orders and both "in" and
     # "at": "tomorrow in Coatham", "at Coatham tomorrow", etc.
@@ -805,12 +871,209 @@ class BatterySnapshot:
     logic: Optional[BatteryReading] = None
 
 
+@dataclass(frozen=True)
+class ActivitySnapshot:
+    audio_state: str = "UNKNOWN"
+    activity: str = "IDLE"
+    follow_state: str = "IDLE"
+    chess_state: str = "IDLE"
+    chess_active: bool = False
+
+
+_FOLLOW_ACTIVITY_DESCRIPTIONS = {
+    "ACQUIRE": "acquiring you for follow-me",
+    "COME_TO_HEEL": "coming to heel",
+    "HEEL_HOLD": "holding at heel beside you",
+    "FOLLOW": "following you",
+    "TARGET_LOST": "waiting to reacquire you after losing track of you",
+    "TURN_ABOUT": "turning around",
+    "TURN_LEFT_PIVOT": "turning left",
+    "TURN_RIGHT_PIVOT": "turning right",
+    "TURN_LEFT_ARC": "turning left while following",
+    "TURN_RIGHT_ARC": "turning right while following",
+    "STAY": "staying where I am",
+    "ERROR": "recovering from a follow-me error",
+}
+
+
+def describe_activity(
+    activity: Optional[ActivitySnapshot],
+) -> str:
+    """Translate live BT/audio activity topics into a spoken phrase."""
+    if activity is None:
+        return "in an unknown state"
+    spoken = str(activity.activity or "IDLE").strip().upper()
+    audio = str(activity.audio_state or "UNKNOWN").strip().upper()
+    follow = str(activity.follow_state or "IDLE").strip().upper()
+    chess = str(activity.chess_state or "IDLE").strip().upper()
+
+    if spoken == "SPEAKING":
+        return "speaking aloud"
+    if spoken == "PROCESSING":
+        return "processing a request"
+
+    follow_text = _FOLLOW_ACTIVITY_DESCRIPTIONS.get(follow)
+    if follow_text:
+        return follow_text
+
+    if activity.chess_active or chess in {
+        "ACTIVE",
+        "STARTING",
+        "WAITING_FOR_CHALLENGE",
+    }:
+        return "playing chess"
+    if chess == "SETUP":
+        return "setting up a chess game"
+    if chess == "SUSPENDED":
+        return "with a suspended chess game"
+
+    if audio == "LISTENING":
+        return "listening to you in an active conversation"
+    if audio == "WAITING_FOR_HOTWORD":
+        return "idle, waiting for the wake word"
+    if audio == "NOT_LISTENING":
+        return "not listening"
+    return "idle"
+
+
+def _shorten_text(text: Any, limit: int = 140) -> str:
+    value = " ".join(str(text or "").split())
+    if len(value) <= limit:
+        return value
+    return value[:limit - 3].rstrip() + "..."
+
+
+def _health_entry_summary(entry: Dict[str, Any]) -> str:
+    severity = str(entry.get("severity", "?"))
+    node = str(entry.get("node", "?"))
+    message = _shorten_text(entry.get("message", ""), 120)
+    try:
+        count = int(entry.get("count", 1) or 1)
+    except (TypeError, ValueError):
+        count = 1
+    suffix = f" (x{count})" if count > 1 else ""
+    return f"{severity} {node}: {message}{suffix}"
+
+
+def format_health_context(
+    health: Optional[Dict[str, Any]],
+) -> str:
+    if not isinstance(health, dict):
+        return "not available yet"
+
+    entries = list(health.get("entries") or [])
+    cameras = health.get("cameras") or {}
+    camera_status = str(cameras.get("status", "unknown")).lower()
+    parts = []
+    if entries:
+        parts.append(
+            f"{len(entries)} distinct warnings or errors since startup"
+        )
+        parts.extend(
+            _health_entry_summary(entry) for entry in entries[:2]
+        )
+        if len(entries) > 2:
+            parts.append(f"and {len(entries) - 2} more")
+    else:
+        parts.append("no warnings or errors since startup")
+
+    parts.append(f"cameras {camera_status}")
+    missing = [
+        str(node) for node in cameras.get("missing") or []
+    ]
+    if missing:
+        parts.append("missing camera nodes: " + ", ".join(missing))
+    issues = list(cameras.get("issues") or [])
+    if issues:
+        issues_text = "; ".join(
+            _health_entry_summary(entry) for entry in issues[:2]
+        )
+        parts.append("camera issues: " + issues_text)
+    return "; ".join(parts)
+
+
+def format_health_answer(
+    health: Optional[Dict[str, Any]],
+    aspect: str = "general",
+) -> str:
+    if not isinstance(health, dict):
+        return "I do not have current system health information."
+
+    entries = list(health.get("entries") or [])
+    cameras = health.get("cameras") or {}
+    camera_status = str(cameras.get("status", "unknown")).lower()
+
+    if aspect == "cameras":
+        if camera_status == "ok":
+            return (
+                "Affirmative. The camera nodes are running and have not "
+                "reported warnings or errors since startup."
+            )
+        if camera_status == "unknown":
+            return "I do not yet have camera health information."
+        parts = []
+        missing = [
+            str(node) for node in cameras.get("missing") or []
+        ]
+        if missing:
+            parts.append("missing nodes: " + ", ".join(missing))
+        issues = list(cameras.get("issues") or [])
+        if issues:
+            parts.append(
+                "warnings or errors: " + "; ".join(
+                    _health_entry_summary(entry)
+                    for entry in issues[:3]
+                )
+            )
+        if not parts:
+            parts.append("the camera subsystem is not healthy")
+        return "Negative. " + "; ".join(parts) + "."
+
+    if aspect == "errors":
+        if not entries:
+            return "No warnings or errors have been logged since startup."
+        listed = "; ".join(
+            _health_entry_summary(entry) for entry in entries[:3]
+        )
+        extra = len(entries) - 3
+        suffix = f"; and {extra} more" if extra > 0 else ""
+        return (
+            f"I have recorded {len(entries)} distinct warnings or errors "
+            f"since startup: {listed}{suffix}."
+        )
+
+    if not entries and camera_status == "ok":
+        return (
+            "Affirmative. No warnings or errors have been logged since "
+            "startup, and the camera nodes are healthy."
+        )
+    if not entries:
+        return (
+            "No warnings or errors have been logged since startup; "
+            f"camera status is {camera_status}."
+        )
+    listed = "; ".join(
+        _health_entry_summary(entry) for entry in entries[:2]
+    )
+    extra = len(entries) - 2
+    suffix = f"; and {extra} more" if extra > 0 else ""
+    return (
+        f"I have recorded {len(entries)} distinct warnings or errors "
+        f"since startup: {listed}{suffix}. Camera status is "
+        f"{camera_status}."
+    )
+
+
 def build_runtime_context_message(
     now: datetime,
     timezone_name: str = DEFAULT_TIMEZONE,
     speaker: Optional[Dict[str, str]] = None,
     visible_people: Optional[Sequence[Dict[str, str]]] = None,
     battery: Optional[BatterySnapshot] = None,
+    activity: Optional[ActivitySnapshot] = None,
+    internet_available: Optional[bool] = None,
+    health: Optional[Dict[str, Any]] = None,
+    calendar_context: str = "",
 ) -> str:
     """Build a per-request system message containing live facts."""
     local_tz = ZoneInfo(timezone_name)
@@ -870,8 +1133,31 @@ def build_runtime_context_message(
             lines.append(f"- {battery_text}")
 
     lines.append(
+        f"- Current activity: K9 is {describe_activity(activity)}."
+    )
+    if internet_available is None:
+        lines.append("- Internet connection: status unknown.")
+    elif internet_available:
+        lines.append("- Internet connection: available.")
+    else:
+        lines.append("- Internet connection: unavailable.")
+    lines.append(
+        f"- System health: {format_health_context(health)}."
+    )
+    calendar_text = " ".join(str(calendar_context or "").split())
+    if calendar_text:
+        lines.append(
+            f"- Calendar for today and tomorrow: {calendar_text}"
+        )
+    else:
+        lines.append(
+            "- Calendar for today and tomorrow: not available yet."
+        )
+
+    lines.append(
         "Use these values directly for questions about the current time, "
-        "date or day; never guess live values. If a live value is not "
+        "date, day, activity, internet connection, system health, calendar "
+        "or battery; never guess live values. If a live value is not "
         "supplied here, say that you cannot check it."
     )
     return "\n".join(lines)

@@ -55,7 +55,7 @@ class InternetMonitor(Node):
         self.publisher = self.create_publisher(
             Bool,
             "/system/internet_available",
-            10
+            qos_latched
         )
 
         self.timer = self.create_timer(
@@ -64,16 +64,23 @@ class InternetMonitor(Node):
         )
 
         self.last_state = None  # Unknown at start
+        self.check_internet()
 
         self.get_logger().info("Internet monitor started (latched QoS enabled)")
 
     def check_internet(self):
         online = self._can_connect()
 
-        # Only log on change (important!)
-        if online != self.last_state:
-            state = "ONLINE" if online else "OFFLINE"
-            self.get_logger().warn(f"Internet state changed: {state}")
+        state = "ONLINE" if online else "OFFLINE"
+        if self.last_state is None:
+            if online:
+                self.get_logger().info(f"Internet state: {state}")
+            else:
+                self.get_logger().warning(f"Internet state: {state}")
+        elif online != self.last_state:
+            self.get_logger().warning(
+                f"Internet state changed: {state}"
+            )
 
         msg = Bool()
         msg.data = online
@@ -83,11 +90,12 @@ class InternetMonitor(Node):
 
     def _can_connect(self) -> bool:
         try:
-            socket.setdefaulttimeout(self.timeout)
-            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-                sock.connect((self.host, self.port))
-            return True
-        except Exception:
+            with socket.create_connection(
+                (self.host, int(self.port)),
+                timeout=float(self.timeout),
+            ):
+                return True
+        except OSError:
             return False
 
 def main(args=None):

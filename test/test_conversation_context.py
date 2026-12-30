@@ -353,6 +353,150 @@ class PersonMemoryTest(unittest.TestCase):
         self.assertIn("How are you?", message)
         self.assertNotIn("Hi again", message)
 
+    def test_activity_health_and_calendar_context(self):
+        activity = ctx.ActivitySnapshot(
+            audio_state="LISTENING",
+            activity="IDLE",
+        )
+        health = {
+            "entries": [
+                {
+                    "severity": "WARN",
+                    "node": "calendar",
+                    "message": "retrying fetch",
+                    "count": 3,
+                },
+            ],
+            "cameras": {
+                "status": "ok",
+                "missing": [],
+                "issues": [],
+            },
+        }
+        message = ctx.build_runtime_context_message(
+            NOW,
+            activity=activity,
+            internet_available=True,
+            health=health,
+            calendar_context=(
+                "Today: 10:00 Dentist. Tomorrow: no events."
+            ),
+        )
+        self.assertIn(
+            "Current activity: K9 is listening to you",
+            message,
+        )
+        self.assertIn("Internet connection: available.", message)
+        self.assertIn("WARN calendar: retrying fetch (x3)", message)
+        self.assertIn(
+            "Calendar for today and tomorrow: Today: 10:00 Dentist.",
+            message,
+        )
+        self.assertEqual(
+            ctx.describe_activity(ctx.ActivitySnapshot(
+                audio_state="WAITING_FOR_HOTWORD",
+                activity="PROCESSING",
+            )),
+            "processing a request",
+        )
+        self.assertEqual(
+            ctx.describe_activity(ctx.ActivitySnapshot(
+                follow_state="FOLLOW",
+            )),
+            "following you",
+        )
+        self.assertEqual(
+            ctx.describe_activity(ctx.ActivitySnapshot(
+                chess_state="ACTIVE",
+                chess_active=True,
+            )),
+            "playing chess",
+        )
+
+    def test_health_answers_are_deterministic(self):
+        health = {
+            "entries": [
+                {
+                    "severity": "ERROR",
+                    "node": "face_detector",
+                    "message": "camera disconnected",
+                    "count": 2,
+                },
+            ],
+            "cameras": {
+                "status": "degraded",
+                "missing": ["eye_camera"],
+                "issues": [
+                    {
+                        "severity": "ERROR",
+                        "node": "face_detector",
+                        "message": "camera disconnected",
+                        "count": 2,
+                    },
+                ],
+            },
+        }
+        self.assertIn(
+            "Affirmative. The camera nodes are running",
+            ctx.format_health_answer(
+                {
+                    "entries": [],
+                    "cameras": {"status": "ok"},
+                },
+                "cameras",
+            ),
+        )
+        camera_answer = ctx.format_health_answer(health, "cameras")
+        self.assertIn("Negative.", camera_answer)
+        self.assertIn("missing nodes: eye_camera", camera_answer)
+        self.assertIn(
+            "ERROR face_detector: camera disconnected (x2)",
+            camera_answer,
+        )
+        error_answer = ctx.format_health_answer(health, "errors")
+        self.assertIn("1 distinct warnings or errors", error_answer)
+        self.assertIn("x2", error_answer)
+        self.assertEqual(
+            ctx.format_health_answer(
+                {"entries": [], "cameras": {"status": "ok"}},
+                "errors",
+            ),
+            "No warnings or errors have been logged since startup.",
+        )
+
+    def test_health_query_recognition(self):
+        self.assertEqual(
+            ctx.deterministic_local_query("Are your cameras working?"),
+            {"kind": "health", "aspect": "cameras"},
+        )
+        self.assertEqual(
+            ctx.deterministic_local_query(
+                "Are there any warnings or errors?"
+            ),
+            {"kind": "health", "aspect": "errors"},
+        )
+        self.assertEqual(
+            ctx.deterministic_local_query("Is everything working?"),
+            {"kind": "health", "aspect": "general"},
+        )
+        self.assertEqual(
+            ctx.deterministic_local_query(
+                "Are you connected to the internet?"
+            ),
+            {"kind": "internet"},
+        )
+        self.assertEqual(
+            ctx.deterministic_local_query("What are you doing right now?"),
+            {"kind": "activity"},
+        )
+        self.assertEqual(
+            ctx.format_internet_answer(True),
+            "Affirmative. I am connected to the internet.",
+        )
+        self.assertIsNone(
+            ctx.deterministic_local_query("How are you today?")
+        )
+
     def test_runtime_context_contains_speaker_and_time(self):
         message = ctx.build_runtime_context_message(
             NOW,

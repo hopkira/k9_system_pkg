@@ -602,11 +602,34 @@ crashing the node.
 `assets/Garden_and_Pond_Tasks.csv`, filters today's UK date and weather from
 `/get_weather_profile`, and returns suitable task summaries.
 
+## Live Context and System Health
+The `conversation` node receives a live runtime context containing:
+- the current time/date and timezone;
+- recognised/visible people and battery telemetry;
+- current activity from `/audio/effective_state`, `/interaction/activity`,
+  `/k9/follow/state` and `/chess/status`;
+- internet reachability from `internet_monitor` on the latched
+  `/system/internet_available` topic;
+- deduplicated WARN/ERROR/FATAL health from `system_health` on
+  `/system/health`;
+- today's and tomorrow's calendar events from `/calendar/context`.
+
+`system_health` subscribes to `/rosout` (which spans both the Pi and Jetson in
+the shared ROS domain), keeps WARN and above since its startup, collapses
+duplicate messages by node/severity/normalised text, and reports camera node
+presence and camera-related warnings/errors. `conversation` answers health and
+camera questions deterministically from that snapshot.
+
+`internet_monitor` publishes `/system/internet_available` using latched QoS
+and is launched on the Jetson.
+
 ## Calendar
 `calendar` serves `/get_today_appointments` and `/get_next_appointment` with
 text responses (the caller decides whether to speak them). It checks upcoming
 events on its timer and sends five-minute reminders through the
-`/voice/speak` `SpeakText` action.
+`/voice/speak` `SpeakText` action. It also publishes a latched
+`/calendar/context` summary of today's and tomorrow's events; `conversation`
+injects that into the LLM runtime context.
 
 Calendar access uses the read-only **secret iCal/ICS address** from Google
 Calendar settings. There is no OAuth login, token refresh, or refresh-token

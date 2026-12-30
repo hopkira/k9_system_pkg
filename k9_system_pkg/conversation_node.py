@@ -18,17 +18,18 @@ import rclpy
 from rclpy.action import ActionClient
 from rclpy.node import Node
 from rclpy.qos import (
+    DurabilityPolicy,
     HistoryPolicy,
     QoSProfile,
     ReliabilityPolicy,
     qos_profile_sensor_data,
 )
 from sensor_msgs.msg import BatteryState
-from std_msgs.msg import String
+from std_msgs.msg import Bool, String
 from std_srvs.srv import Trigger
 
 from k9_interfaces_pkg.action import SpeakText
-from k9_interfaces_pkg.msg import RecognisedFaceArray
+from k9_interfaces_pkg.msg import ChessStatus, RecognisedFaceArray
 from k9_interfaces_pkg.srv import (
     GetGardenTasks,
     GetWeatherProfile,
@@ -38,6 +39,7 @@ from k9_interfaces_pkg.srv import (
 )
 from k9_system_pkg.chess_conversation_context import ChessConversationContext
 from k9_system_pkg.conversation_context import (
+    ActivitySnapshot,
     BatteryReading,
     BatterySnapshot,
     PersonInteractionMemory,
@@ -46,9 +48,12 @@ from k9_system_pkg.conversation_context import (
     deterministic_local_query,
     deterministic_math_answer,
     deterministic_time_answer,
+    describe_activity,
     deterministic_timer_request,
     format_duration,
     format_garden_answer,
+    format_health_answer,
+    format_internet_answer,
     format_person_interactions,
     format_weather_answer,
     is_repeat_request,
@@ -169,6 +174,56 @@ class K9ConversationNode(Node):
             qos_profile_sensor_data,
         )
 
+        # Live BT / activity / health / internet / calendar context.
+        latched_qos = QoSProfile(
+            history=HistoryPolicy.KEEP_LAST,
+            depth=1,
+            reliability=ReliabilityPolicy.RELIABLE,
+            durability=DurabilityPolicy.TRANSIENT_LOCAL,
+        )
+        self.activity_sub = self.create_subscription(
+            String,
+            '/interaction/activity',
+            self._interaction_activity_callback,
+            10,
+        )
+        self.audio_state_sub = self.create_subscription(
+            String,
+            '/audio/effective_state',
+            self._audio_effective_state_callback,
+            10,
+        )
+        self.follow_state_sub = self.create_subscription(
+            String,
+            '/k9/follow/state',
+            self._follow_state_callback,
+            10,
+        )
+        self.chess_status_sub = self.create_subscription(
+            ChessStatus,
+            '/chess/status',
+            self._chess_status_callback,
+            latched_qos,
+        )
+        self.internet_sub = self.create_subscription(
+            Bool,
+            '/system/internet_available',
+            self._internet_callback,
+            latched_qos,
+        )
+        self.health_sub = self.create_subscription(
+            String,
+            '/system/health',
+            self._health_callback,
+            latched_qos,
+        )
+        self.calendar_context_sub = self.create_subscription(
+            String,
+            '/calendar/context',
+            self._calendar_context_callback,
+            latched_qos,
+        )
+
         # Local service clients used by deterministic handlers.
         self.weather_client = self.create_client(
             GetWeatherProfile,
@@ -223,6 +278,18 @@ class K9ConversationNode(Node):
         self._visible_faces: Dict[int, Dict[str, object]] = {}
         self._battery_lock = threading.Lock()
         self._battery_readings: Dict[str, Tuple[BatteryReading, float]] = {}
+
+        self._live_context_lock = threading.Lock()
+        self._interaction_activity = 'IDLE'
+        self._audio_effective_state = 'UNKNOWN'
+        self._follow_state = 'IDLE'
+        self._chess_state = 'IDLE'
+        self._chess_active = False
+        self._internet_available: Optional[bool] = None
+        self._health_snapshot: Optional[Dict[str, object]] = None
+        self._health_snapshot_at = 0.0
+        self._calendar_context_text = ''
+        self._calendar_context_at = 0.0
 
         # Do not perform the Ollama HTTP request directly in the ROS
         # subscription callback. A worker thread prevents generation from
@@ -298,6 +365,80 @@ class K9ConversationNode(Node):
             elif name == 'logic':
                 logic = reading
         return BatterySnapshot(motor=motor, logic=logic)
+
+    def _interaction_activity_callback(self, msg: String) -> None:
+        value = str(msg.data).strip().upper() or 'IDLE'
+        with self._live_context_lock:
+            self._interaction_activity = value
+
+    def _audio_effective_state_callback(self, msg: String) -> None:
+        value = str(msg.data).strip().upper() or 'UNKNOWN'
+        with self._live_context_lock:
+            self._audio_effective_state = value
+
+    def _follow_state_callback(self, msg: String) -> None:
+        value = str(msg.data).strip().upper() or 'IDLE'
+        with self._live_context_lock:
+            self._follow_state = value
+
+    def _chess_status_callback(self, msg: ChessStatus) -> None:
+        state = str(msg.state).strip().upper() or 'IDLE'
+        with self._live_context_lock:
+            self._chess_state = state
+            self._chess_active = bool(msg.game_active)
+
+    def _internet_callback(self, msg: Bool) -> None:
+        with self._live_context_lock:
+            self._internet_available = bool(msg.data)
+
+    def _health_callback(self, msg: String) -> None:
+        try:
+            payload = json.loads(str(msg.data))
+        except (TypeError, ValueError):
+            return
+        if not isinstance(payload, dict):
+            return
+        with self._live_context_lock:
+            self._health_snapshot = payload
+            self._health_snapshot_at = time.monotonic()
+
+    def _calendar_context_callback(self, msg: String) -> None:
+        text = ' '.join(str(msg.data).split())
+        if not text:
+            return
+        with self._live_context_lock:
+            self._calendar_context_text = text
+            self._calendar_context_at = time.monotonic()
+
+    def _activity_snapshot(self) -> ActivitySnapshot:
+        with self._live_context_lock:
+            return ActivitySnapshot(
+                audio_state=self._audio_effective_state,
+                activity=self._interaction_activity,
+                follow_state=self._follow_state,
+                chess_state=self._chess_state,
+                chess_active=self._chess_active,
+            )
+
+    def _internet_snapshot(self) -> Optional[bool]:
+        with self._live_context_lock:
+            return self._internet_available
+
+    def _health_snapshot(self) -> Optional[Dict[str, object]]:
+        with self._live_context_lock:
+            if self._health_snapshot is None:
+                return None
+            if time.monotonic() - self._health_snapshot_at > 15.0:
+                return None
+            return dict(self._health_snapshot)
+
+    def _calendar_context_snapshot(self) -> str:
+        with self._live_context_lock:
+            if not self._calendar_context_text:
+                return ''
+            if time.monotonic() - self._calendar_context_at > 600.0:
+                return ''
+            return self._calendar_context_text
 
     def _visible_people(self) -> List[Dict[str, str]]:
         with self._faces_lock:
@@ -589,6 +730,10 @@ class K9ConversationNode(Node):
                         speaker=speaker,
                         visible_people=visible_people,
                         battery=battery,
+                        activity=self._activity_snapshot(),
+                        internet_available=self._internet_snapshot(),
+                        health=self._health_snapshot(),
+                        calendar_context=self._calendar_context_snapshot(),
                     ),
                 }
             ]
@@ -983,6 +1128,17 @@ class K9ConversationNode(Node):
             return deterministic_battery_answer(
                 battery,
                 str(local_request.get('aspect', 'level')),
+            )
+        if kind == 'activity':
+            return (
+                'I am ' + describe_activity(self._activity_snapshot()) + '.'
+            )
+        if kind == 'internet':
+            return format_internet_answer(self._internet_snapshot())
+        if kind == 'health':
+            return format_health_answer(
+                self._health_snapshot(),
+                str(local_request.get('aspect', 'general')),
             )
         if kind == 'weather':
             return self._handle_weather(local_request, now)

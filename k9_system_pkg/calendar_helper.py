@@ -223,3 +223,68 @@ def get_upcoming_events(max_results=5, timezone_name='Europe/London'):
         max_results=max_results,
         timezone_name=timezone_name,
     )
+
+
+def _event_start_local(start_text, local_tz):
+    text = str(start_text).strip()
+    if len(text) == 10:
+        try:
+            parsed = datetime.datetime.strptime(text, '%Y-%m-%d')
+        except ValueError:
+            return None
+        return parsed.replace(tzinfo=local_tz), True
+    if text.endswith('Z'):
+        text = text[:-1] + '+00:00'
+    try:
+        parsed = datetime.datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=local_tz)
+    return parsed.astimezone(local_tz), False
+
+
+def format_two_day_context(
+    events,
+    now=None,
+    timezone_name='Europe/London',
+):
+    """Format today's and tomorrow's events for LLM context."""
+    local_tz = ZoneInfo(timezone_name)
+    if now is None:
+        now = datetime.datetime.now(datetime.timezone.utc)
+    elif now.tzinfo is None:
+        now = now.replace(tzinfo=local_tz)
+    local_now = now.astimezone(local_tz)
+    today = local_now.date()
+    tomorrow = today + datetime.timedelta(days=1)
+    buckets = {today: [], tomorrow: []}
+
+    for summary, start_text in events:
+        parsed = _event_start_local(start_text, local_tz)
+        if parsed is None:
+            continue
+        start_dt, is_date = parsed
+        day = start_dt.date()
+        if day not in buckets:
+            continue
+        label = 'all day' if is_date else start_dt.strftime('%H:%M')
+        buckets[day].append((
+            start_dt,
+            f'{label} {summary}' if not is_date
+            else f'{summary} (all day)',
+        ))
+
+    parts = []
+    for day, label in ((today, 'Today'), (tomorrow, 'Tomorrow')):
+        items = sorted(
+            buckets[day],
+            key=lambda item: (item[0], item[1]),
+        )
+        if not items:
+            parts.append(f'{label}: no events')
+        else:
+            parts.append(
+                f'{label}: ' + '; '.join(text for _, text in items)
+            )
+    return '. '.join(parts) + '.'
