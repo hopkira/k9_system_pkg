@@ -141,20 +141,27 @@ def _event_times(component, local_tz):
         else:
             end_dt = start_dt
 
+    if is_date:
+        end_text = end_dt.date().isoformat()
+    else:
+        end_text = end_dt.isoformat()
+
     return (
         start_dt.astimezone(datetime.timezone.utc),
         end_dt.astimezone(datetime.timezone.utc),
         start_text,
+        end_text,
+        is_date,
     )
 
 
-def parse_upcoming_events(
+def parse_upcoming_event_records(
     ics_bytes,
-    max_results=5,
+    max_results=100,
     now=None,
     timezone_name='Europe/London',
 ):
-    """Return upcoming (summary, start_iso) events from ICS data."""
+    """Return upcoming structured event records from ICS data."""
     try:
         from icalendar import Calendar
         import recurring_ical_events
@@ -188,7 +195,7 @@ def parse_upcoming_events(
             f'Could not expand calendar events: {exc}'
         ) from exc
 
-    events = []
+    records = []
     seen = set()
     for component in occurrences:
         if component.name != 'VEVENT':
@@ -198,7 +205,7 @@ def parse_upcoming_events(
         times = _event_times(component, local_tz)
         if times is None:
             continue
-        start_utc, end_utc, start_text = times
+        start_utc, end_utc, start_text, end_text, is_date = times
         if end_utc <= now_utc:
             continue
         summary = str(component.get('SUMMARY') or 'Untitled event')
@@ -206,19 +213,53 @@ def parse_upcoming_events(
         if key in seen:
             continue
         seen.add(key)
-        events.append((start_utc, summary, start_text))
+        records.append({
+            'summary': summary,
+            'start': start_text,
+            'end': end_text,
+            'start_utc': start_utc.isoformat(),
+            'end_utc': end_utc.isoformat(),
+            'all_day': bool(is_date),
+        })
 
-    events.sort(key=lambda item: (item[0], item[1]))
-    return [
-        (summary, start_text)
-        for _, summary, start_text in events[:max_results]
-    ]
+    records.sort(
+        key=lambda item: (item['start_utc'], item['summary'])
+    )
+    return records[:max(1, int(max_results))]
 
+
+def parse_upcoming_events(
+    ics_bytes,
+    max_results=5,
+    now=None,
+    timezone_name='Europe/London',
+):
+    """Return upcoming (summary, start_iso) events from ICS data."""
+    records = parse_upcoming_event_records(
+        ics_bytes,
+        max_results=max_results,
+        now=now,
+        timezone_name=timezone_name,
+    )
+    return [(record['summary'], record['start']) for record in records]
 
 def get_upcoming_events(max_results=5, timezone_name='Europe/London'):
     url = _ics_url()
     ics_bytes = _fetch_ics(url)
     return parse_upcoming_events(
+        ics_bytes,
+        max_results=max_results,
+        timezone_name=timezone_name,
+    )
+
+
+def get_upcoming_event_records(
+    max_results=100,
+    timezone_name='Europe/London',
+):
+    url = _ics_url()
+    ics_bytes = _fetch_ics(url)
+    return parse_upcoming_event_records(
         ics_bytes,
         max_results=max_results,
         timezone_name=timezone_name,

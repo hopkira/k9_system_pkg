@@ -56,6 +56,7 @@ JETSON_NODES = [
     'weather',
     'calendar',
     'garden',
+    'news',
 ]
 
 def k9_venv_environment():
@@ -427,8 +428,17 @@ def launch_nodes(context):
         elif name in ('weather', 'calendar', 'garden'):
 
             # Weather/calendar use Python packages installed alongside the
-            # K9 Ollama/RAG environment (requests, google-api-client, etc.).
+            # K9 Ollama/RAG environment (requests, icalendar, etc.).
             node_args['additional_env'] = k9_venv_environment()
+
+        elif name == 'news':
+            node_args['parameters'] = [
+                os.path.join(
+                    k9_system_share,
+                    'config',
+                    'news.yaml',
+                )
+            ]
 
         elif name == 'eye_camera':
 
@@ -592,6 +602,10 @@ def launch_nodes(context):
                 emulate_tty=True,
                 parameters=[{
                     'follow_me.right_offset_m': 0.75,
+                    'proactive.enabled': True,
+                    'proactive.silence_seconds': 30.0,
+                    'proactive.diary_buffer_minutes': 15.0,
+                    'proactive.calendar_reminder_lead_minutes': 15.0,
                 }],
                 arguments=[
                     '--ros-args',

@@ -413,6 +413,56 @@ class PersonMemoryTest(unittest.TestCase):
             "playing chess",
         )
 
+    def test_news_context_and_answers(self):
+        news = {
+            "available": True,
+            "items": [
+                {
+                    "source": "BBC Science",
+                    "kind": "news",
+                    "title": "BBC discovery",
+                },
+                {
+                    "source": "Nature",
+                    "kind": "news",
+                    "title": "Nature discovery",
+                },
+                {
+                    "source": "arXiv",
+                    "kind": "paper",
+                    "title": "Robot paper",
+                },
+            ],
+        }
+        message = ctx.build_runtime_context_message(
+            NOW,
+            news=news,
+        )
+        self.assertIn(
+            "Latest news briefing: BBC Science: BBC discovery; "
+            "Nature: Nature discovery; arXiv: Robot paper.",
+            message,
+        )
+        self.assertIn(
+            "Latest briefing: BBC Science: BBC discovery.",
+            ctx.format_news_answer(news, "general"),
+        )
+        self.assertEqual(
+            ctx.format_news_answer(news, "papers"),
+            "Latest arXiv papers: Robot paper.",
+        )
+        self.assertIn(
+            "Science news: BBC Science: BBC discovery.",
+            ctx.format_news_answer(news, "science"),
+        )
+        self.assertEqual(
+            ctx.format_news_answer(
+                {"available": False, "items": [], "errors": ["offline"]},
+                "general",
+            ),
+            "I cannot check the news at present.",
+        )
+
     def test_health_answers_are_deterministic(self):
         health = {
             "entries": [
@@ -484,6 +534,30 @@ class PersonMemoryTest(unittest.TestCase):
                 "Are you connected to the internet?"
             ),
             {"kind": "internet"},
+        )
+        self.assertEqual(
+            ctx.deterministic_local_query("What is the news today?"),
+            {"kind": "news", "aspect": "general"},
+        )
+        self.assertEqual(
+            ctx.deterministic_local_query("Any new papers?"),
+            {"kind": "news", "aspect": "papers"},
+        )
+        self.assertEqual(
+            ctx.deterministic_local_query("Any science news?"),
+            {"kind": "news", "aspect": "science"},
+        )
+        self.assertEqual(
+            ctx.deterministic_local_query("Is there any science news?"),
+            {"kind": "news", "aspect": "science"},
+        )
+        self.assertEqual(
+            ctx.deterministic_local_query("Is there any news?"),
+            {"kind": "news", "aspect": "general"},
+        )
+        self.assertEqual(
+            ctx.deterministic_local_query("Are there any new papers?"),
+            {"kind": "news", "aspect": "papers"},
         )
         self.assertEqual(
             ctx.deterministic_local_query("What are you doing right now?"),

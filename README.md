@@ -623,13 +623,50 @@ camera questions deterministically from that snapshot.
 `internet_monitor` publishes `/system/internet_available` using latched QoS
 and is launched on the Jetson.
 
+## Proactive Speech
+The BT contains a `Proactive Initiative Manager` that may speak without a
+prompt only while:
+- a conversation is active (`DIALOGUE_CONVERSATION_ACTIVE`);
+- dialogue and `/interaction/activity` are idle and no speech is active;
+- the user has been silent for `proactive.silence_seconds` (default 30 s);
+- the robot is not in emergency/system-fault mode; and
+- fresh structured calendar data is available.
+
+Two triggers are implemented:
+- **Calendar lead-in reminder** — a timed event starting within
+  `proactive.calendar_reminder_lead_minutes` (default 15) is announced once,
+  provided no other timed meeting currently occupies that moment. If another
+  meeting is in progress, the reminder is deferred until it is free or skipped
+  if the event has started.
+- **New news item** — new BBC Science, Nature or arXiv items appearing after
+  the initial briefing baseline are queued; one is announced when the diary is
+  clear within ±`proactive.diary_buffer_minutes` (default 15 minutes) around
+  the current slot, subject to `proactive.news_cooldown_seconds` (default
+  3600 s) and `proactive.global_cooldown_seconds` (default 60 s).
+
+The manager speaks through `/voice/speak` with priority 60 and does not
+interrupt higher-priority dialogue speech. Calendar lead-in reminders are
+handled by the BT rather than directly by the `calendar` node.
+
+## News Briefing
+`news` periodically fetches BBC Science (RSS), Nature (RSS) and the latest
+arXiv papers for robotics, AI, computer science and physics categories:
+`cs.RO`, `cs.LG`, `cs.NE`, `cs.AI`, `cs.SE`, `cs.ET`, `cs.DS`,
+`astro-ph.GA`, `astro-ph.SR`, `astro-ph.HE`, `quant-ph`.
+(Configuration normalises `cs.R0` to `cs.RO` and upper-case category suffixes.)
+It deduplicates and caches items, then publishes a latched JSON briefing on
+`/news/briefing`. `conversation` injects the latest headlines into the runtime
+context and deterministically answers “What is the news today?”, “Any science
+news?” and “Any new papers?”. Configuration lives in `config/news.yaml`;
+the default refresh interval is 30 minutes.
+
 ## Calendar
 `calendar` serves `/get_today_appointments` and `/get_next_appointment` with
-text responses (the caller decides whether to speak them). It checks upcoming
-events on its timer and sends five-minute reminders through the
-`/voice/speak` `SpeakText` action. It also publishes a latched
-`/calendar/context` summary of today's and tomorrow's events; `conversation`
-injects that into the LLM runtime context.
+text responses (the caller decides whether to speak them). It publishes a
+latched `/calendar/context` text summary and a latched `/calendar/events` JSON
+snapshot with structured start/end timestamps; `conversation` injects the
+summary into the LLM context and the BT uses the structured events for
+proactive diary gating and 15-minute lead-in reminders.
 
 Calendar access uses the read-only **secret iCal/ICS address** from Google
 Calendar settings. There is no OAuth login, token refresh, or refresh-token

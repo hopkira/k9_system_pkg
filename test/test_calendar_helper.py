@@ -70,6 +70,33 @@ class CalendarHelperTest(unittest.TestCase):
             ],
         )
 
+    def test_structured_event_records(self):
+        records = cal.parse_upcoming_event_records(
+            SAMPLE_ICS,
+            max_results=10,
+            now=self.now,
+        )
+        dentist = next(
+            record for record in records
+            if record['summary'] == 'Dentist'
+        )
+        self.assertEqual(
+            dentist['start_utc'],
+            '2026-12-30T14:00:00+00:00',
+        )
+        self.assertEqual(
+            dentist['end_utc'],
+            '2026-12-30T15:00:00+00:00',
+        )
+        self.assertFalse(dentist['all_day'])
+        all_day = next(
+            record for record in records
+            if record['summary'] == 'All day event'
+        )
+        self.assertTrue(all_day['all_day'])
+        self.assertEqual(all_day['start'], '2026-12-31')
+        self.assertEqual(all_day['end'], '2027-01-01')
+
     def test_two_day_context_formatter(self):
         from datetime import timezone
         events = [

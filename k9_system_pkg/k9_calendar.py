@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Google Calendar read/reminder node for K9."""
 
-from datetime import datetime, time as dt_time
+from datetime import datetime, time as dt_time, timezone
+import json
 from zoneinfo import ZoneInfo
 
 import rclpy
-from rclpy.action import ActionClient
 from rclpy.node import Node
 from rclpy.qos import (
     DurabilityPolicy,
@@ -16,7 +16,6 @@ from rclpy.qos import (
 from std_srvs.srv import Trigger
 from std_msgs.msg import String
 
-from k9_interfaces_pkg.action import SpeakText
 from k9_system_pkg import calendar_helper as cal
 
 
@@ -36,16 +35,13 @@ class CalendarNode(Node):
 
         self.declare_parameter('check_interval', 150)
         self.declare_parameter('timezone_name', 'Europe/London')
-        self.declare_parameter('speech_priority', 80)
         self.declare_parameter('context_topic', '/calendar/context')
+        self.declare_parameter('events_topic', '/calendar/events')
         interval = int(
             self.get_parameter('check_interval').value
         )
         self.timezone_name = str(
             self.get_parameter('timezone_name').value
-        )
-        self.speech_priority = int(
-            self.get_parameter('speech_priority').value
         )
         self.get_logger().info(
             f'Calendar check interval is {interval} seconds.'
@@ -63,10 +59,10 @@ class CalendarNode(Node):
             str(self.get_parameter('context_topic').value),
             latched_qos,
         )
-        self.tts_client = ActionClient(
-            self,
-            SpeakText,
-            '/voice/speak',
+        self.events_pub = self.create_publisher(
+            String,
+            str(self.get_parameter('events_topic').value),
+            latched_qos,
         )
         self.timer = self.create_timer(
             max(1.0, float(interval)),
@@ -90,7 +86,6 @@ class CalendarNode(Node):
             self.get_next_appointment,
         )
 
-        self.warned_events = set()
         self.get_logger().info('Calendar node started.')
 
     def _initial_context_refresh(self):
@@ -113,68 +108,41 @@ class CalendarNode(Node):
             parsed = parsed.replace(tzinfo=self.timezone)
         return parsed.astimezone(self.timezone)
 
-    def _publish_context(self, events, now):
+    def _publish_context(self, records, now):
+        events = [
+            (record['summary'], record['start'])
+            for record in records
+        ]
         text = cal.format_two_day_context(
             events,
             now=now,
             timezone_name=self.timezone_name,
         )
         self.context_pub.publish(String(data=text))
+        payload = {
+            'updated': now.astimezone(timezone.utc).isoformat(
+                timespec='seconds'
+            ),
+            'events': records,
+        }
+        self.events_pub.publish(String(
+            data=json.dumps(payload, separators=(',', ':'))
+        ))
 
     def check_calendar(self):
         self.get_logger().debug('Timer fired - checking calendar...')
         try:
-            events = cal.get_upcoming_events(
+            records = cal.get_upcoming_event_records(
                 max_results=100,
                 timezone_name=self.timezone_name,
             )
             now = datetime.now(self.timezone)
-            self._publish_context(events, now)
-            if not events:
+            self._publish_context(records, now)
+            if not records:
                 self.get_logger().debug('No upcoming events found.')
-                return
-            for summary, start_str in events:
-                start_time = self.parse_event_time(start_str)
-                time_to_event = (start_time - now).total_seconds()
-                event_key = (summary, start_str)
-                if 0 < time_to_event < 305 and event_key not in self.warned_events:
-                    self.warned_events.add(event_key)
-                    minutes = max(1, round(time_to_event / 60))
-                    message = (
-                        f'You have {summary} in {minutes} minutes.'
-                    )
-                    self.publish_tts(message)
         except Exception as exc:
             self.get_logger().error(
                 f'Error checking calendar: {exc}'
-            )
-
-    def publish_tts(self, text):
-        if not self.tts_client.server_is_ready():
-            self.get_logger().warning(
-                'Cannot speak calendar reminder: /voice/speak unavailable'
-            )
-            return
-        goal = SpeakText.Goal()
-        goal.text = str(text)
-        goal.owner = 'calendar'
-        goal.priority = self.speech_priority
-        goal.interrupt_lower_priority = False
-        goal.clear_lower_priority = False
-        future = self.tts_client.send_goal_async(goal)
-        future.add_done_callback(self._speech_goal_done)
-        self.get_logger().info(f'Calendar reminder queued: {text}')
-
-    def _speech_goal_done(self, future):
-        try:
-            handle = future.result()
-            if handle is None or not handle.accepted:
-                self.get_logger().warning(
-                    'Calendar reminder speech goal was rejected'
-                )
-        except Exception as exc:
-            self.get_logger().warning(
-                f'Calendar reminder speech goal failed: {exc}'
             )
 
     def get_today_appointments(self, request, response):
@@ -266,10 +234,6 @@ class CalendarNode(Node):
         )
 
     def destroy_node(self):
-        try:
-            self.tts_client.destroy()
-        except Exception:
-            pass
         return super().destroy_node()
 
 

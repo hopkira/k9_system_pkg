@@ -439,6 +439,105 @@ def is_repeat_request(text: str) -> bool:
     }
 
 
+def _news_item_line(item: Dict[str, Any]) -> str:
+    source = str(item.get("source", "News"))
+    title = _shorten_text(item.get("title", ""), 120)
+    return f"{source}: {title}"
+
+
+def format_news_context(
+    news: Optional[Dict[str, Any]],
+) -> str:
+    if not isinstance(news, dict):
+        return "not available yet"
+    items = list(news.get("items") or [])
+    if not items:
+        if news.get("errors"):
+            return "unavailable (sources could not be fetched)"
+        return "no items available"
+    parts = []
+    for source in ("BBC Science", "Nature", "arXiv"):
+        item = next(
+            (
+                candidate for candidate in items
+                if str(candidate.get("source", "")) == source
+            ),
+            None,
+        )
+        if item is not None:
+            parts.append(_news_item_line(item))
+    if not parts:
+        parts = [
+            _news_item_line(item) for item in items[:3]
+        ]
+    return "; ".join(parts)
+
+
+def format_news_answer(
+    news: Optional[Dict[str, Any]],
+    aspect: str = "general",
+) -> str:
+    if not isinstance(news, dict):
+        return "I do not have a news briefing yet."
+    items = list(news.get("items") or [])
+    if not items or not bool(news.get("available", True)):
+        if news.get("errors"):
+            return "I cannot check the news at present."
+        return "I do not have any news items to report at present."
+
+    if aspect == "papers":
+        selected = [
+            item for item in items
+            if str(item.get("kind", "")) == "paper"
+        ]
+        if not selected:
+            return "I do not have any new papers to report at present."
+        titles = "; ".join(
+            _shorten_text(item.get("title", ""), 120)
+            for item in selected[:2]
+        )
+        return f"Latest arXiv papers: {titles}."
+
+    if aspect == "science":
+        selected = []
+        for source in ("BBC Science", "Nature"):
+            item = next(
+                (
+                    candidate for candidate in items
+                    if str(candidate.get("source", "")) == source
+                    and str(candidate.get("kind", "")) != "paper"
+                ),
+                None,
+            )
+            if item is not None:
+                selected.append(item)
+        if not selected:
+            selected = [
+                item for item in items
+                if str(item.get("kind", "")) != "paper"
+            ][:2]
+        return "Science news: " + " ".join(
+            f"{_news_item_line(item)}." for item in selected
+        )
+
+    selected = []
+    for source in ("BBC Science", "Nature", "arXiv"):
+        item = next(
+            (
+                candidate for candidate in items
+                if str(candidate.get("source", "")) == source
+            ),
+            None,
+        )
+        if item is not None:
+            selected.append(item)
+    if not selected:
+        selected = items[:3]
+    return "Latest briefing: " + " ".join(
+        f"{_news_item_line(item)}." for item in selected
+    )
+
+
 def format_internet_answer(
     available: Optional[bool],
 ) -> str:
@@ -447,6 +546,51 @@ def format_internet_answer(
     if available:
         return "Affirmative. I am connected to the internet."
     return "Negative. I am not connected to the internet."
+
+
+def _news_aspect(query: str) -> Optional[str]:
+    paper_patterns = [
+        r"(?:any |what(?:'s| is)? )?new (?:arxiv )?"
+        r"(?:papers?|research)(?: today| this week)?",
+        r"what(?:'s| is)? new on arxiv",
+        r"(?:what are the )?latest (?:arxiv )?(?:papers?|research)"
+        r"(?: today| this week)?",
+        r"any (?:new )?(?:scientific )?papers?(?: today| this week)?",
+        r"what papers (?:are out|came out)(?: today| this week)?",
+        r"(?:is there|are there|do you have|have you got) "
+        r"(?:any )?new (?:arxiv )?(?:papers?|research)"
+        r"(?: today| this week)?",
+        r"(?:is there|do you have) anything new on arxiv",
+    ]
+    if any(re.fullmatch(pattern, query) for pattern in paper_patterns):
+        return "papers"
+
+    science_patterns = [
+        r"(?:any |what(?:'s| is) (?:the )?)?science news(?: today)?",
+        r"(?:any |latest )?(?:science|scientific|discovery) news"
+        r"(?: today)?",
+        r"(?:is there|are there|do you have|have you got) "
+        r"(?:any )?(?:science|scientific|discovery) news(?: today)?",
+        r"what(?:'s| is)? (?:the )?(?:latest )?(?:science|scientific|"
+        r"discovery) news(?: today)?",
+        r"what(?:'s| is)? new in science(?: today)?",
+        r"anything new in science(?: today)?",
+        r"(?:is there|do you have) anything new in science(?: today)?",
+    ]
+    if any(re.fullmatch(pattern, query) for pattern in science_patterns):
+        return "science"
+
+    general_patterns = [
+        r"what(?:'s| is) (?:in )?the news(?: today)?",
+        r"what(?:'s| is)? (?:the )?news(?: today)?",
+        r"(?:give me|tell me) (?:the )?news(?: today)?",
+        r"(?:any|latest) news(?: today)?",
+        r"(?:is there|are there|do you have|have you got) "
+        r"(?:any )?(?:the )?news(?: today)?",
+    ]
+    if any(re.fullmatch(pattern, query) for pattern in general_patterns):
+        return "general"
+    return None
 
 
 def _health_aspect(query: str) -> Optional[str]:
@@ -506,6 +650,10 @@ def deterministic_local_query(text: str) -> Optional[Dict[str, object]]:
         query,
     ):
         return {"kind": "internet"}
+
+    news_aspect = _news_aspect(query)
+    if news_aspect is not None:
+        return {"kind": "news", "aspect": news_aspect}
 
     health_aspect = _health_aspect(query)
     if health_aspect is not None:
@@ -1074,6 +1222,7 @@ def build_runtime_context_message(
     internet_available: Optional[bool] = None,
     health: Optional[Dict[str, Any]] = None,
     calendar_context: str = "",
+    news: Optional[Dict[str, Any]] = None,
 ) -> str:
     """Build a per-request system message containing live facts."""
     local_tz = ZoneInfo(timezone_name)
@@ -1153,11 +1302,14 @@ def build_runtime_context_message(
         lines.append(
             "- Calendar for today and tomorrow: not available yet."
         )
+    lines.append(
+        f"- Latest news briefing: {format_news_context(news)}."
+    )
 
     lines.append(
         "Use these values directly for questions about the current time, "
-        "date, day, activity, internet connection, system health, calendar "
-        "or battery; never guess live values. If a live value is not "
+        "date, day, activity, internet connection, system health, calendar, "
+        "news or battery; never guess live values. If a live value is not "
         "supplied here, say that you cannot check it."
     )
     return "\n".join(lines)

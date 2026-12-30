@@ -1,0 +1,27 @@
+news:
+  ros__parameters:
+    briefing_topic: "/news/briefing"
+    refresh_interval_seconds: 1800.0
+    request_timeout_seconds: 15.0
+    max_items_per_source: 5
+    arxiv_max_results: 25
+    user_agent: "K9-News/1.0"
+
+    bbc_science_feeds:
+      - "https://feeds.bbci.co.uk/news/science_and_environment/rss.xml"
+
+    nature_feeds:
+      - "https://www.nature.com/nature.rss"
+
+    arxiv_categories:
+      - "cs.RO"
+      - "cs.LG"
+      - "cs.NE"
+      - "cs.AI"
+      - "cs.SE"
+      - "cs.ET"
+      - "cs.DS"
+      - "astro-ph.GA"
+      - "astro-ph.SR"
+      - "astro-ph.HE"
+      - "quant-ph"

@@ -54,6 +54,7 @@ from k9_system_pkg.conversation_context import (
     format_garden_answer,
     format_health_answer,
     format_internet_answer,
+    format_news_answer,
     format_person_interactions,
     format_weather_answer,
     is_repeat_request,
@@ -223,6 +224,12 @@ class K9ConversationNode(Node):
             self._calendar_context_callback,
             latched_qos,
         )
+        self.news_sub = self.create_subscription(
+            String,
+            '/news/briefing',
+            self._news_callback,
+            latched_qos,
+        )
 
         # Local service clients used by deterministic handlers.
         self.weather_client = self.create_client(
@@ -290,6 +297,8 @@ class K9ConversationNode(Node):
         self._health_snapshot_at = 0.0
         self._calendar_context_text = ''
         self._calendar_context_at = 0.0
+        self._news_snapshot: Optional[Dict[str, object]] = None
+        self._news_snapshot_at = 0.0
 
         # Do not perform the Ollama HTTP request directly in the ROS
         # subscription callback. A worker thread prevents generation from
@@ -410,6 +419,17 @@ class K9ConversationNode(Node):
             self._calendar_context_text = text
             self._calendar_context_at = time.monotonic()
 
+    def _news_callback(self, msg: String) -> None:
+        try:
+            payload = json.loads(str(msg.data))
+        except (TypeError, ValueError):
+            return
+        if not isinstance(payload, dict):
+            return
+        with self._live_context_lock:
+            self._news_snapshot = payload
+            self._news_snapshot_at = time.monotonic()
+
     def _activity_snapshot(self) -> ActivitySnapshot:
         with self._live_context_lock:
             return ActivitySnapshot(
@@ -439,6 +459,14 @@ class K9ConversationNode(Node):
             if time.monotonic() - self._calendar_context_at > 600.0:
                 return ''
             return self._calendar_context_text
+
+    def _news_snapshot_value(self) -> Optional[Dict[str, object]]:
+        with self._live_context_lock:
+            if self._news_snapshot is None:
+                return None
+            if time.monotonic() - self._news_snapshot_at > 7200.0:
+                return None
+            return dict(self._news_snapshot)
 
     def _visible_people(self) -> List[Dict[str, str]]:
         with self._faces_lock:
@@ -734,6 +762,7 @@ class K9ConversationNode(Node):
                         internet_available=self._internet_snapshot(),
                         health=self._health_snapshot(),
                         calendar_context=self._calendar_context_snapshot(),
+                        news=self._news_snapshot_value(),
                     ),
                 }
             ]
@@ -1135,6 +1164,11 @@ class K9ConversationNode(Node):
             )
         if kind == 'internet':
             return format_internet_answer(self._internet_snapshot())
+        if kind == 'news':
+            return format_news_answer(
+                self._news_snapshot_value(),
+                str(local_request.get('aspect', 'general')),
+            )
         if kind == 'health':
             return format_health_answer(
                 self._health_snapshot(),
