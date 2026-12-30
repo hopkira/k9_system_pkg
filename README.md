@@ -466,6 +466,9 @@ A node that listens for the "canine" or "kay nine" hotword. When it hears that w
 
 - The hotword node owns the CM108 microphone permanently.
 - Audio is captured once as 16 kHz, mono, signed 16-bit PCM.
+- The node configures the ALSA mixer on startup (`Mic Capture Volume` 8/16,
+  Auto Gain Control off) because the default +23.8 dB gain with AGC clipped
+  speech at 0 dBFS. Speech peaks should sit around -10 to -18 dBFS.
 - Every captured frame is published on `/audio/raw`.
 - Sherpa-ONNX receives the same samples directly, without ROS serialization.
 - KWS is active only while `/audio/effective_state` is `WAITING_FOR_HOTWORD`.
@@ -473,6 +476,13 @@ A node that listens for the "canine" or "kay nine" hotword. When it hears that w
 - The node then latches off until the effective audio state leaves
   `WAITING_FOR_HOTWORD` and later returns.
 - The node never starts/stops STT and never changes conversation state.
+- `config/keywords.txt` is the canonical keyword file (`K EY1 N AY1 N @KAY_NINE`,
+  covering both "kay nine" and "canine"). Copy it to `~/k9_models/keywords.txt`
+  and keep per-keyword `:score`/`#threshold` overrides out of that file so the
+  tuned values in `config/hotword.yaml` apply.
+- Optional diagnostics: run the node with `-p debug_hypotheses:=true` to log
+  KWS results and publish JSON events on `/hotword/debug`; `tools/hotword_monitor.py`
+  records speech clips and can transcribe them offline with whisper.cpp.
 
 ### Hotword Python dependencies
 

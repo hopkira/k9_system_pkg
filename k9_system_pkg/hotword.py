@@ -20,8 +20,11 @@ Those decisions belong to the Behaviour Tree / Audio State Manager.
 
 from __future__ import annotations
 
+import json
+import math
 import os
 import queue
+import subprocess
 import threading
 from pathlib import Path
 from typing import Optional
@@ -57,6 +60,13 @@ class HotwordNode(Node):
         self.declare_parameter("channels", 1)
         self.declare_parameter("frame_ms", 20)
 
+        # Optional ALSA mixer setup for USB microphones whose default
+        # hardware gain + auto gain control clip speech.
+        self.declare_parameter("configure_mixer", False)
+        self.declare_parameter("mixer_card", "")
+        self.declare_parameter("capture_volume", 8)
+        self.declare_parameter("auto_gain_control", False)
+
         self.declare_parameter(
             "model_dir",
             "~/k9_models/sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20",
@@ -67,7 +77,7 @@ class HotwordNode(Node):
         )
         self.declare_parameter(
             "encoder_file",
-            "encoder-epoch-13-avg-2-chunk-8-left-64.int8.onnx",
+            "encoder-epoch-13-avg-2-chunk-8-left-64.onnx",
         )
         self.declare_parameter(
             "decoder_file",
@@ -75,16 +85,16 @@ class HotwordNode(Node):
         )
         self.declare_parameter(
             "joiner_file",
-            "joiner-epoch-13-avg-2-chunk-8-left-64.int8.onnx",
+            "joiner-epoch-13-avg-2-chunk-8-left-64.onnx",
         )
         self.declare_parameter("tokens_file", "tokens.txt")
 
         self.declare_parameter("provider", "cpu")
-        self.declare_parameter("num_threads", 2)
-        self.declare_parameter("max_active_paths", 4)
+        self.declare_parameter("num_threads", 1)
+        self.declare_parameter("max_active_paths", 8)
         self.declare_parameter("num_trailing_blanks", 1)
-        self.declare_parameter("keywords_score", 1.0)
-        self.declare_parameter("keywords_threshold", 0.25)
+        self.declare_parameter("keywords_score", 4.0)
+        self.declare_parameter("keywords_threshold", 0.002)
 
         self.declare_parameter("audio_topic", "/audio/raw")
         self.declare_parameter("hotword_topic", "/hotword_detected")
@@ -96,13 +106,15 @@ class HotwordNode(Node):
             "initial_effective_state",
             WAITING_FOR_HOTWORD,
         )
+        self.declare_parameter("debug_hypotheses", False)
+        self.declare_parameter("debug_topic", "/hotword/debug")
 
         self._frames_captured = 0
         self._frames_published = 0
 
         # Hotword hypothesis debug logging. This is a latch so that the same
         # hypothesis is not logged repeatedly while the user is speaking.
-        # self._last_debug_tokens = ""
+        self._last_debug_tokens = ""
 
         # ------------------------------------------------------------------
         # DEBUG
@@ -137,6 +149,13 @@ class HotwordNode(Node):
         self.period_size = int(self.sample_rate * frame_ms / 1000)
         if self.period_size <= 0:
             raise RuntimeError("frame_ms produced an invalid ALSA period size")
+
+        self._debug_enabled = bool(
+            self.get_parameter("debug_hypotheses").value
+        )
+        self._debug_topic = self._str_param("debug_topic")
+
+        self._configure_mixer()
 
         model_dir = Path(
             os.path.expandvars(os.path.expanduser(self._str_param("model_dir")))
@@ -174,6 +193,11 @@ class HotwordNode(Node):
             self._str_param("hotword_topic"),
             10,
         )
+        self.debug_pub = self.create_publisher(
+            String,
+            self._debug_topic,
+            10,
+        )
         self.state_sub = self.create_subscription(
             String,
             self._str_param("effective_state_topic"),
@@ -185,6 +209,7 @@ class HotwordNode(Node):
         # captured frames/events into queues, and this ROS timer drains them.
         self._audio_queue: queue.Queue[np.ndarray] = queue.Queue(maxsize=25)
         self._hotword_queue: queue.Queue[str] = queue.Queue(maxsize=4)
+        self._debug_queue: queue.Queue[str] = queue.Queue(maxsize=32)
         self._publish_timer = self.create_timer(0.01, self._drain_queues)
 
         # ------------------------------------------------------------------
@@ -205,6 +230,26 @@ class HotwordNode(Node):
             provider=self._str_param("provider"),
         )
         self.kws_stream = self.kws.create_stream()
+
+        if self._debug_enabled:
+            try:
+                keyword_lines = [
+                    line.strip()
+                    for line in keywords_file.read_text(
+                        encoding="utf-8"
+                    ).splitlines()
+                    if line.strip() and not line.lstrip().startswith("#")
+                ]
+            except Exception as exc:
+                keyword_lines = [f"<unreadable: {exc}>"]
+            self.get_logger().info(
+                "Hotword debug enabled: "
+                f"keywords={keyword_lines}, "
+                f"score={self._float_param('keywords_score')}, "
+                f"threshold={self._float_param('keywords_threshold')}, "
+                f"max_active_paths={self._int_param('max_active_paths')}, "
+                f"num_trailing_blanks={self._int_param('num_trailing_blanks')}"
+            )
 
         # ------------------------------------------------------------------
         # State / latch
@@ -247,6 +292,83 @@ class HotwordNode(Node):
 
     def _float_param(self, name: str) -> float:
         return float(self.get_parameter(name).value)
+
+    def _bool_param(self, name: str) -> bool:
+        return bool(self.get_parameter(name).value)
+
+    def _configure_mixer(self) -> None:
+        if not self._bool_param("configure_mixer"):
+            return
+
+        card = self._str_param("mixer_card").strip()
+        if not card:
+            marker = "CARD="
+            if marker in self.audio_device:
+                card = (
+                    self.audio_device.split(marker, 1)[1]
+                    .split(",", 1)[0]
+                    .split(":", 1)[0]
+                )
+        if not card:
+            self.get_logger().warning(
+                "configure_mixer is enabled but no mixer_card could be determined"
+            )
+            return
+
+        volume = self._int_param("capture_volume")
+        agc = self._bool_param("auto_gain_control")
+        commands = [
+            [
+                "amixer",
+                "-c",
+                card,
+                "cset",
+                "name=Auto Gain Control",
+                "on" if agc else "off",
+            ]
+        ]
+        if volume >= 0:
+            commands.append(
+                [
+                    "amixer",
+                    "-c",
+                    card,
+                    "cset",
+                    "name=Mic Capture Volume",
+                    str(volume),
+                ]
+            )
+
+        all_ok = True
+        for command in commands:
+            try:
+                result = subprocess.run(
+                    command,
+                    capture_output=True,
+                    text=True,
+                    timeout=5.0,
+                    check=False,
+                )
+            except Exception as exc:
+                all_ok = False
+                self.get_logger().warning(
+                    f"Could not configure audio mixer with {command}: {exc}"
+                )
+                continue
+            if result.returncode != 0:
+                all_ok = False
+                detail = (result.stderr or result.stdout).strip()
+                self.get_logger().warning(
+                    "ALSA mixer command failed: "
+                    f"{' '.join(command)}: {detail}"
+                )
+
+        if all_ok:
+            self.get_logger().info(
+                "Audio mixer configured: "
+                f"card={card}, mic_capture_volume={volume}, "
+                f"auto_gain_control={agc}"
+            )
 
     # ----------------------------------------------------------------------
     # Audio-state handling
@@ -322,9 +444,22 @@ class HotwordNode(Node):
 
         return pcm
 
+    @staticmethod
+    def _pcm_levels(samples_i16: np.ndarray) -> tuple[float, float]:
+        if samples_i16.size == 0:
+            return -120.0, -120.0
+        data = samples_i16.astype(np.float32) / 32768.0
+        rms = float(np.sqrt(np.mean(np.square(data))))
+        peak = float(np.max(np.abs(data)))
+        rms_db = 20.0 * math.log10(max(rms, 1.0e-12))
+        peak_db = 20.0 * math.log10(max(peak, 1.0e-12))
+        return peak_db, rms_db
+
     def _audio_loop(self) -> None:
         try:
             self._pcm = self._open_pcm()
+            self._frame_peak_db = -120.0
+            self._frame_rms_db = -120.0
 
             while not self._stop_event.is_set():
                 frames, data = self._pcm.read()
@@ -334,6 +469,11 @@ class HotwordNode(Node):
                     continue
 
                 samples_i16 = np.frombuffer(data, dtype="<i2").copy()
+
+                if self._debug_enabled:
+                    self._frame_peak_db, self._frame_rms_db = (
+                        self._pcm_levels(samples_i16)
+                    )
 
                 # Always publish the microphone audio, regardless of the
                 # current behaviour-tree audio state.
@@ -362,32 +502,78 @@ class HotwordNode(Node):
                     while self.kws.is_ready(self.kws_stream):
                         self.kws.decode_stream(self.kws_stream)
 
-                    # DEBUG: show the current token hypothesis
-                    '''
-                    tokens = self.kws.tokens(self.kws_stream)
-
-                    if tokens:
-                        token_text = " ".join(tokens)
-
-                        if token_text != self._last_debug_tokens:
-                            self.get_logger().info(
-                                f"KWS hearing: {token_text}"
-                            )
-                            self._last_debug_tokens = token_text
-
-                    else:
-                        # Sherpa clears its hypothesis after sufficient trailing silence.
-                        # Clear our diagnostic latch too, so the same hypothesis from the
-                        # next spoken attempt is logged again.
-                        if self._last_debug_tokens:
-                            self.get_logger().info("KWS hypothesis cleared")
-
-                        self._last_debug_tokens = ""
-                    '''
-
                     result = self.kws.get_result(self.kws_stream)
 
+                    if self._debug_enabled:
+                        partial_tokens = []
+                        try:
+                            partial_tokens = list(
+                                self.kws.tokens(self.kws_stream)
+                            )
+                        except Exception:
+                            pass
+                        if partial_tokens:
+                            token_text = " ".join(partial_tokens)
+                            if token_text != self._last_debug_tokens:
+                                self._last_debug_tokens = token_text
+                                self._queue_debug_event(
+                                    {
+                                        "event": "hypothesis",
+                                        "tokens": partial_tokens,
+                                        "peak_db": round(
+                                            self._frame_peak_db or 0.0, 2
+                                        ),
+                                        "rms_db": round(
+                                            self._frame_rms_db or 0.0, 2
+                                        ),
+                                    }
+                                )
+                        elif self._last_debug_tokens:
+                            self._last_debug_tokens = ""
+                            self._queue_debug_event(
+                                {"event": "hypothesis_cleared"}
+                            )
+
                     if result:
+                        result_tokens = []
+                        result_timestamps = []
+                        if self._debug_enabled:
+                            try:
+                                result_tokens = list(
+                                    self.kws.tokens(self.kws_stream)
+                                )
+                            except Exception:
+                                pass
+                            try:
+                                result_timestamps = [
+                                    round(float(value), 3)
+                                    for value in self.kws.timestamps(
+                                        self.kws_stream
+                                    )
+                                ]
+                            except Exception:
+                                pass
+                            self._queue_debug_event(
+                                {
+                                    "event": "detected",
+                                    "keyword": result,
+                                    "tokens": result_tokens,
+                                    "timestamps": result_timestamps,
+                                    "peak_db": round(
+                                        self._frame_peak_db or 0.0, 2
+                                    ),
+                                    "rms_db": round(
+                                        self._frame_rms_db or 0.0, 2
+                                    ),
+                                }
+                            )
+                            self.get_logger().info(
+                                f"Hotword detected: {result} "
+                                f"tokens={result_tokens} "
+                                f"timestamps={result_timestamps} "
+                                f"peak_db={(self._frame_peak_db or 0.0):.1f} "
+                                f"rms_db={(self._frame_rms_db or 0.0):.1f}"
+                            )
                         self._last_debug_tokens = ""
 
                         # One spoken wake word = one ROS event.
@@ -432,6 +618,25 @@ class HotwordNode(Node):
             # block the capture thread.
             pass
 
+    def _queue_debug_event(self, payload: dict) -> None:
+        if not self._debug_enabled:
+            return
+        try:
+            self._debug_queue.put_nowait(
+                json.dumps(payload, separators=(",", ":"))
+            )
+        except queue.Full:
+            try:
+                self._debug_queue.get_nowait()
+            except queue.Empty:
+                pass
+            try:
+                self._debug_queue.put_nowait(
+                    json.dumps(payload, separators=(",", ":"))
+                )
+            except queue.Full:
+                pass
+
     # ----------------------------------------------------------------------
     # ROS publication
     # ----------------------------------------------------------------------
@@ -447,6 +652,15 @@ class HotwordNode(Node):
             msg = Bool()
             msg.data = True
             self.hotword_pub.publish(msg)
+
+        while True:
+            try:
+                debug_text = self._debug_queue.get_nowait()
+            except queue.Empty:
+                break
+            if self._debug_enabled:
+                self.get_logger().info(f"Hotword debug: {debug_text}")
+            self.debug_pub.publish(String(data=debug_text))
 
         # Drain a bounded number of audio frames per timer invocation. Under
         # normal operation there will only be one or zero.

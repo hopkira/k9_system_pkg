@@ -11,12 +11,22 @@ hotword:
     channels: 1
     frame_ms: 20
 
+    # The USB microphone defaults to maximum hardware gain (+23.8 dB) with
+    # Auto Gain Control enabled, which clips speech at 0 dBFS and degrades KWS.
+    # 8/16 with AGC off keeps speech peaks around -10 to -18 dBFS without clipping.
+    configure_mixer: true
+    mixer_card: "Device"
+    capture_volume: 8
+    auto_gain_control: false
+
     model_dir: "~/k9_models/sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20"
     keywords_file: "~/k9_models/keywords.txt"
 
-    encoder_file: "encoder-epoch-13-avg-2-chunk-8-left-64.int8.onnx"
+    # The fp32 chunk-8 models gave higher recall on clean microphone audio
+    # than the int8 encoder/joiner at the tuned threshold below.
+    encoder_file: "encoder-epoch-13-avg-2-chunk-8-left-64.onnx"
     decoder_file: "decoder-epoch-13-avg-2-chunk-8-left-64.onnx"
-    joiner_file: "joiner-epoch-13-avg-2-chunk-8-left-64.int8.onnx"
+    joiner_file: "joiner-epoch-13-avg-2-chunk-8-left-64.onnx"
     tokens_file: "tokens.txt"
 
     provider: "cpu"
@@ -24,14 +34,18 @@ hotword:
     max_active_paths: 8
     num_trailing_blanks: 1
 
-    # The per-keyword :score and #threshold values in keywords.txt take
-    # precedence for those keywords; these remain sensible global defaults.
-    keywords_score: 2.5
-    keywords_threshold: 0.01
+    # Tuned from 13 clean "K9" attempts and 113 negative speech/noise clips.
+    # Keep per-keyword overrides out of keywords.txt so these values apply.
+    keywords_score: 4.0
+    keywords_threshold: 0.002
 
     audio_topic: "/audio/raw"
     hotword_topic: "/hotword_detected"
     effective_state_topic: "/audio/effective_state"
+
+    # Debug instrumentation: logs KWS tokens/results and publishes JSON events.
+    debug_hypotheses: false
+    debug_topic: "/hotword/debug"
 
     # Lets the node be tested before the Audio State Manager is connected.
     initial_effective_state: "WAITING_FOR_HOTWORD"
