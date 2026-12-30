@@ -121,6 +121,20 @@ class LocalQueryTest(unittest.TestCase):
         )
         self.assertEqual(
             ctx.deterministic_local_query(
+                "What will the weather be like at Coatham tomorrow?"
+            ),
+            {
+                "kind": "weather",
+                "day": "tomorrow",
+                "aspect": "general",
+                "query": (
+                    "what will the weather be like at coatham tomorrow"
+                ),
+                "location": "coatham",
+            },
+        )
+        self.assertEqual(
+            ctx.deterministic_local_query(
                 "When is my next appointment?"
             ),
             {"kind": "calendar", "which": "next"},

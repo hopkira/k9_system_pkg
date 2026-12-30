@@ -445,45 +445,65 @@ def deterministic_local_query(text: str) -> Optional[Dict[str, object]]:
     if not query:
         return None
 
-    # Weather and forecast.
+    # Weather and forecast.  Accept both word orders and both "in" and
+    # "at": "tomorrow in Coatham", "at Coatham tomorrow", etc.
     weather_patterns = [
-        r"what(?: is|'s)? the weather(?: like)?(?: today| tomorrow)?(?: in (?P<place>[a-z ]+))?",
-        r"what will the weather be like(?: today| tomorrow)?(?: in (?P<place>[a-z ]+))?",
-        r"how is the weather(?: today| tomorrow)?(?: in (?P<place>[a-z ]+))?",
-        r"what(?: is|'s)? the forecast(?: for)?(?: today| tomorrow)?(?: in (?P<place>[a-z ]+))?",
-        r"will it (?:rain|snow)(?: today| tomorrow)?"
-        r"(?: in (?P<place>[a-z ]+))?",
-        r"is it (?:raining|snowing|sunny|going to rain)"
-        r"(?: today| tomorrow)?(?: in (?P<place>[a-z ]+))?",
-        r"what(?: is|'s)? the temperature(?: outside)?"
-        r"(?: today| tomorrow)?(?: in (?P<place>[a-z ]+))?",
-        r"how (?:warm|cold|hot) is it(?: outside)?"
-        r"(?: today| tomorrow)?(?: in (?P<place>[a-z ]+))?",
+        r"what(?: is|'s)? the weather(?: be)?(?: like)?",
+        r"what will the weather(?: be)?(?: like)?",
+        r"how is the weather",
+        r"what(?: is|'s)? the forecast",
+        r"will it (?:rain|snow)",
+        r"is it (?:raining|snowing|sunny|going to rain)",
+        r"what(?: is|'s)? the temperature(?: outside)?",
+        r"how (?:warm|cold|hot) is it(?: outside)?",
     ]
-    for pattern in weather_patterns:
-        match = re.fullmatch(pattern, query)
-        if match is not None:
-            place = (match.groupdict().get("place") or "").strip()
-            base_request: Dict[str, object] = {
-                "kind": "weather",
-                "day": "tomorrow" if "tomorrow" in query else "today",
-                "aspect": _weather_aspect(query),
-                "query": query,
-            }
-            if place in {"", "yarm", "home"}:
-                location = "home"
-            elif place in {"london", "coatham"}:
-                location = place
-            else:
-                base_request.update(
-                    {
-                        "location": None,
-                        "place": place.title(),
-                    }
-                )
-                return base_request
-            base_request["location"] = location
+    weather_query = re.sub(
+        r"\b(?:for\s+)?(?:today|tomorrow|right now|now)\b",
+        " ",
+        query,
+    )
+    place = ""
+    place_match = re.search(
+        r"\b(?:in|at)\s+(?P<place>[a-z][a-z ]*?)"
+        r"(?=\s+be like\b|$)",
+        weather_query,
+    )
+    if place_match is not None:
+        place = place_match.group("place").strip()
+        weather_query = (
+            weather_query[:place_match.start()]
+            + " "
+            + weather_query[place_match.end():]
+        )
+    weather_query = re.sub(r"\s+", " ", weather_query).strip()
+    if any(
+        re.fullmatch(pattern, weather_query)
+        for pattern in weather_patterns
+    ):
+        base_request = {
+            "kind": "weather",
+            "day": (
+                "tomorrow"
+                if re.search(r"\btomorrow\b", query)
+                else "today"
+            ),
+            "aspect": _weather_aspect(query),
+            "query": query,
+        }
+        if place in {"", "yarm", "home"}:
+            location = "home"
+        elif place in {"london", "coatham"}:
+            location = place
+        else:
+            base_request.update(
+                {
+                    "location": None,
+                    "place": place.title(),
+                }
+            )
             return base_request
+        base_request["location"] = location
+        return base_request
 
     if re.fullmatch(
         r"(?:what(?: is|'s)? (?:on )?my calendar(?: today| for today)?|"
