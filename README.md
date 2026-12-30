@@ -606,8 +606,23 @@ crashing the node.
 `calendar` serves `/get_today_appointments` and `/get_next_appointment` with
 text responses (the caller decides whether to speak them). It checks upcoming
 events on its timer and sends five-minute reminders through the
-`/voice/speak` `SpeakText` action. Credentials can be supplied with
-`K9_CALENDAR_TOKEN` or installed at `assets/token.pickle`.
+`/voice/speak` `SpeakText` action.
+
+Calendar access uses the read-only **secret iCal/ICS address** from Google
+Calendar settings. There is no OAuth login, token refresh, or refresh-token
+expiry. Configure the secret URL once on the Jetson:
+
+```bash
+mkdir -p ~/.config/k9
+printf '%s\n' 'https://calendar.google.com/calendar/ical/.../basic.ics' \
+  > ~/.config/k9/calendar_ics_url
+chmod 600 ~/.config/k9/calendar_ics_url
+```
+
+`K9_CALENDAR_ICS_URL` overrides the file if set. The secret URL is ignored by
+Git; do not commit it. The node also accepts `~/k9_data/calendar_ics_url` and
+installed `assets/calendar_ics_url` as fallback locations. Python dependencies
+in `~/k9_venv` are `requests`, `icalendar`, and `recurring-ical-events`.
 
 ## K9 Client
 Provides a simple set of Python classes that wrap these ROS2 Nodes. The objects and interfaces are generally identical to

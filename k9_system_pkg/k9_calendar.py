@@ -86,7 +86,10 @@ class CalendarNode(Node):
     def check_calendar(self):
         self.get_logger().debug('Timer fired - checking calendar...')
         try:
-            events = cal.get_upcoming_events(max_results=3)
+            events = cal.get_upcoming_events(
+                max_results=3,
+                timezone_name=self.timezone_name,
+            )
             if not events:
                 self.get_logger().debug('No upcoming events found.')
                 return
@@ -144,7 +147,10 @@ class CalendarNode(Node):
                 dt_time(23, 59, 59),
                 tzinfo=self.timezone,
             )
-            events = cal.get_upcoming_events(max_results=20)
+            events = cal.get_upcoming_events(
+                max_results=20,
+                timezone_name=self.timezone_name,
+            )
             events_today = [
                 (summary, start)
                 for summary, start in events
@@ -169,7 +175,10 @@ class CalendarNode(Node):
     def get_next_appointment(self, request, response):
         del request
         try:
-            events = cal.get_upcoming_events(max_results=1)
+            events = cal.get_upcoming_events(
+                max_results=1,
+                timezone_name=self.timezone_name,
+            )
             if not events:
                 response.success = True
                 response.message = 'You have no upcoming meetings.'
@@ -198,7 +207,10 @@ class CalendarNode(Node):
                 when = (
                     f"on {dt.strftime('%A')} at {spoken_time}"
                 )
-        return f'You have {summary} {when}.'
+        message = f'You have {summary} {when}'
+        if not message.endswith('.'):
+            message += '.'
+        return message
 
     @staticmethod
     def _spoken_time(dt):

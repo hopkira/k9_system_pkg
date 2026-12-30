@@ -1,93 +1,225 @@
+"""Read-only Google Calendar access through a private ICS feed URL."""
+
 import datetime
 import os
-import os.path
-import pickle
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from ament_index_python.packages import get_package_share_directory
 
-SCOPES = ['https://www.googleapis.com/auth/calendar.readonly']
+
+LOOKAHEAD_DAYS = 365
 
 
-def _token_candidates():
-    candidates = []
-    env_path = os.environ.get('K9_CALENDAR_TOKEN', '').strip()
-    if env_path:
-        candidates.append(Path(env_path).expanduser())
+def _ics_url():
+    env_url = os.environ.get('K9_CALENDAR_ICS_URL', '').strip()
+    if env_url:
+        return env_url
+
+    candidates = [
+        Path.home() / '.config' / 'k9' / 'calendar_ics_url',
+        Path.home() / 'k9_data' / 'calendar_ics_url',
+    ]
     try:
         pkg_share = get_package_share_directory('k9_system_pkg')
         candidates.append(
-            Path(pkg_share) / 'assets' / 'token.pickle'
+            Path(pkg_share) / 'assets' / 'calendar_ics_url'
         )
     except Exception:
         pass
-    # Source-tree fallback for development machines.
     candidates.append(
-        Path(__file__).resolve().parents[1] / 'assets' / 'token.pickle'
+        Path(__file__).resolve().parents[1] / 'assets' / 'calendar_ics_url'
     )
-    return candidates
+
+    for path in candidates:
+        if not path.is_file():
+            continue
+        try:
+            for line in path.read_text(encoding='utf-8').splitlines():
+                line = line.strip()
+                if line and not line.startswith('#'):
+                    return line
+        except OSError as exc:
+            raise RuntimeError(
+                f'Could not read calendar URL file {path}: {exc}'
+            ) from exc
+
+    raise RuntimeError(
+        'No calendar ICS URL configured. Set K9_CALENDAR_ICS_URL or '
+        'save the secret URL in ~/.config/k9/calendar_ics_url.'
+    )
 
 
-def get_calendar_service():
-    """Create an authenticated Google Calendar service.
+def _fetch_ics(url):
+    if url.startswith('webcal://'):
+        url = 'https://' + url[len('webcal://'):]
 
-    Google client imports are lazy so the node can start and report an error
-    through its services when credentials or packages are absent.
-    """
+    if url.startswith(('http://', 'https://')):
+        try:
+            import requests
+        except Exception as exc:
+            raise RuntimeError(
+                f'Calendar requests package unavailable: {exc}'
+            ) from exc
+        try:
+            response = requests.get(
+                url,
+                timeout=15,
+                headers={'User-Agent': 'K9-Calendar/1.0'},
+            )
+        except requests.RequestException as exc:
+            status = getattr(
+                getattr(exc, 'response', None),
+                'status_code',
+                None,
+            )
+            detail = f'HTTP {status}' if status else exc.__class__.__name__
+            raise RuntimeError(
+                f'Failed to fetch calendar ICS: {detail}'
+            ) from exc
+        if response.status_code != 200:
+            raise RuntimeError(
+                'Failed to fetch calendar ICS: '
+                f'HTTP {response.status_code}'
+            )
+        return response.content
+
+    local_path = Path(url).expanduser()
+    if local_path.is_file():
+        return local_path.read_bytes()
+
+    raise RuntimeError(
+        'Calendar ICS URL must start with http:// or https://, '
+        'or point to a local file.'
+    )
+
+
+def _event_times(component, local_tz):
+    dtstart = component.get('DTSTART')
+    if dtstart is None:
+        return None
+    start = dtstart.dt
+    is_date = (
+        isinstance(start, datetime.date)
+        and not isinstance(start, datetime.datetime)
+    )
+    if is_date:
+        start_dt = datetime.datetime.combine(
+            start,
+            datetime.time.min,
+            tzinfo=local_tz,
+        )
+        start_text = start.isoformat()
+    else:
+        start_dt = start
+        if start_dt.tzinfo is None:
+            start_dt = start_dt.replace(tzinfo=local_tz)
+        start_text = start_dt.isoformat()
+
+    dtend = component.get('DTEND')
+    if dtend is not None:
+        end = dtend.dt
+        if (
+            isinstance(end, datetime.date)
+            and not isinstance(end, datetime.datetime)
+        ):
+            end_dt = datetime.datetime.combine(
+                end,
+                datetime.time.min,
+                tzinfo=local_tz,
+            )
+        else:
+            end_dt = end
+            if end_dt.tzinfo is None:
+                end_dt = end_dt.replace(tzinfo=local_tz)
+    else:
+        duration = component.get('DURATION')
+        if duration is not None:
+            end_dt = start_dt + duration.dt
+        elif is_date:
+            end_dt = start_dt + datetime.timedelta(days=1)
+        else:
+            end_dt = start_dt
+
+    return (
+        start_dt.astimezone(datetime.timezone.utc),
+        end_dt.astimezone(datetime.timezone.utc),
+        start_text,
+    )
+
+
+def parse_upcoming_events(
+    ics_bytes,
+    max_results=5,
+    now=None,
+    timezone_name='Europe/London',
+):
+    """Return upcoming (summary, start_iso) events from ICS data."""
     try:
-        from google.auth.transport.requests import Request
-        from googleapiclient.discovery import build
+        from icalendar import Calendar
+        import recurring_ical_events
     except Exception as exc:
         raise RuntimeError(
-            f'Google Calendar Python packages unavailable: {exc}'
+            'Calendar ICS Python packages unavailable: '
+            f'{exc}'
         ) from exc
 
-    token_file = next(
-        (path for path in _token_candidates() if path.exists()),
-        None,
-    )
-    if token_file is None:
+    try:
+        calendar = Calendar.from_ical(ics_bytes)
+    except Exception as exc:
+        raise RuntimeError(f'Invalid calendar ICS data: {exc}') from exc
+
+    local_tz = ZoneInfo(timezone_name)
+    if now is None:
+        now = datetime.datetime.now(datetime.timezone.utc)
+    elif now.tzinfo is None:
+        now = now.replace(tzinfo=local_tz)
+    now_utc = now.astimezone(datetime.timezone.utc)
+
+    window_start = now_utc - datetime.timedelta(days=1)
+    window_end = now_utc + datetime.timedelta(days=LOOKAHEAD_DAYS)
+    try:
+        occurrences = recurring_ical_events.of(calendar).between(
+            window_start,
+            window_end,
+        )
+    except Exception as exc:
         raise RuntimeError(
-            'No calendar token found. Set K9_CALENDAR_TOKEN or install '
-            'assets/token.pickle.'
-        )
+            f'Could not expand calendar events: {exc}'
+        ) from exc
 
-    with token_file.open('rb') as token:
-        creds = pickle.load(token)
+    events = []
+    seen = set()
+    for component in occurrences:
+        if component.name != 'VEVENT':
+            continue
+        if str(component.get('STATUS', '')).upper() == 'CANCELLED':
+            continue
+        times = _event_times(component, local_tz)
+        if times is None:
+            continue
+        start_utc, end_utc, start_text = times
+        if end_utc <= now_utc:
+            continue
+        summary = str(component.get('SUMMARY') or 'Untitled event')
+        key = (summary, start_utc)
+        if key in seen:
+            continue
+        seen.add(key)
+        events.append((start_utc, summary, start_text))
 
-    if not creds or not creds.valid:
-        if creds and creds.expired and creds.refresh_token:
-            creds.refresh(Request())
-            try:
-                with token_file.open('wb') as token:
-                    pickle.dump(creds, token)
-            except OSError:
-                pass
-        else:
-            raise RuntimeError(
-                'No valid calendar credentials. Run the setup script.'
-            )
-
-    return build('calendar', 'v3', credentials=creds)
-
-
-def get_upcoming_events(max_results=5):
-    service = get_calendar_service()
-    now = datetime.datetime.now(datetime.timezone.utc).isoformat()
-    events_result = service.events().list(
-        calendarId='primary',
-        timeMin=now,
-        maxResults=max_results,
-        singleEvents=True,
-        orderBy='startTime',
-    ).execute()
-
-    events = events_result.get('items', [])
+    events.sort(key=lambda item: (item[0], item[1]))
     return [
-        (
-            e.get('summary', 'Untitled event'),
-            e['start'].get('dateTime', e['start'].get('date')),
-        )
-        for e in events
-        if 'start' in e
+        (summary, start_text)
+        for _, summary, start_text in events[:max_results]
     ]
+
+
+def get_upcoming_events(max_results=5, timezone_name='Europe/London'):
+    url = _ics_url()
+    ics_bytes = _fetch_ics(url)
+    return parse_upcoming_events(
+        ics_bytes,
+        max_results=max_results,
+        timezone_name=timezone_name,
+    )
