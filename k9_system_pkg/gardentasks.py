@@ -27,7 +27,14 @@ class WeatherClientBridge:
 
     def __init__(self, timeout_sec=4.0):
         self.timeout_sec = float(timeout_sec)
-        self.node = rclpy.create_node('garden_weather_client')
+        # The process was started with launch's ``__node:=garden`` remap.
+        # Do not let global arguments rename this helper node to "garden"
+        # as well, and skip a second rosout publisher for the helper.
+        self.node = rclpy.create_node(
+            'garden_weather_client',
+            use_global_arguments=False,
+            enable_rosout=False,
+        )
         self.client = self.node.create_client(
             GetWeatherProfile,
             '/get_weather_profile',
