@@ -293,7 +293,7 @@ class K9ConversationNode(Node):
         self._chess_state = 'IDLE'
         self._chess_active = False
         self._internet_available: Optional[bool] = None
-        self._health_snapshot: Optional[Dict[str, object]] = None
+        self._health_snapshot_data: Optional[Dict[str, object]] = None
         self._health_snapshot_at = 0.0
         self._calendar_context_text = ''
         self._calendar_context_at = 0.0
@@ -408,7 +408,7 @@ class K9ConversationNode(Node):
         if not isinstance(payload, dict):
             return
         with self._live_context_lock:
-            self._health_snapshot = payload
+            self._health_snapshot_data = payload
             self._health_snapshot_at = time.monotonic()
 
     def _calendar_context_callback(self, msg: String) -> None:
@@ -446,11 +446,11 @@ class K9ConversationNode(Node):
 
     def _health_snapshot(self) -> Optional[Dict[str, object]]:
         with self._live_context_lock:
-            if self._health_snapshot is None:
+            if self._health_snapshot_data is None:
                 return None
             if time.monotonic() - self._health_snapshot_at > 15.0:
                 return None
-            return dict(self._health_snapshot)
+            return dict(self._health_snapshot_data)
 
     def _calendar_context_snapshot(self) -> str:
         with self._live_context_lock:
