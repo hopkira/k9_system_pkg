@@ -613,19 +613,19 @@ def format_weather_answer(
         if request.get("aspect") == "snow":
             snow = any("snow" in c.lower() for c in selected_conditions)
             if snow:
-                return "Yes. Snow is forecast."
-            return "No. Snow is not forecast."
+                return "Affirmative. Snow is forecast."
+            return "Negative. Snow is not forecast."
         wet = any(amount > 0.05 for amount in selected_precip)
         if request.get("day") == "tomorrow":
             return (
-                "Yes. Rain is forecast tomorrow."
+                "Affirmative. Rain is forecast tomorrow."
                 if wet
-                else "No. Rain is not forecast tomorrow."
+                else "Negative. Rain is not forecast tomorrow."
             )
         return (
-            "Yes. Rain is forecast today."
+            "Affirmative. Rain is forecast today."
             if wet
-            else "No. Rain is not forecast today."
+            else "Negative. Rain is not forecast today."
         )
 
     if request.get("aspect") == "sunny":
@@ -635,9 +635,9 @@ def format_weather_answer(
             for word in ("sun", "clear")
         )
         if sunny:
-            return "Yes. Sunny spells are forecast."
+            return "Affirmative. Sunny spells are forecast."
         wet = any(amount > 0.05 for amount in selected_precip)
-        return "No. Rain is forecast." if wet else "No. It is expected to be cloudy."
+        return "Negative. Rain is forecast." if wet else "Negative. It is expected to be cloudy."
 
     if request.get("aspect") == "temperature":
         hour = local_now.hour if request.get("day") == "today" else 12

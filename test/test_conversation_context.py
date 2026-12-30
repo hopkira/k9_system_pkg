@@ -207,7 +207,61 @@ class LocalQueryTest(unittest.TestCase):
                 response,
                 NOW,
             ),
-            "Yes. Rain is forecast tomorrow.",
+            "Affirmative. Rain is forecast tomorrow.",
+        )
+        self.assertEqual(
+            ctx.format_weather_answer(
+                {
+                    "day": "today",
+                    "aspect": "rain",
+                    "query": "will it rain today",
+                },
+                SimpleNamespace(
+                    hours=[12, 12],
+                    feels_like=[5, 5],
+                    precip=[0, 0],
+                    dates=["2026-12-23", "2026-12-23"],
+                    conditions=["Cloudy", "Cloudy"],
+                ),
+                NOW,
+            ),
+            "Negative. Rain is not forecast today.",
+        )
+        self.assertEqual(
+            ctx.format_weather_answer(
+                {
+                    "day": "today",
+                    "aspect": "snow",
+                    "query": "will it snow today",
+                },
+                SimpleNamespace(
+                    hours=[12, 12],
+                    feels_like=[5, 5],
+                    precip=[0, 0],
+                    dates=["2026-12-23", "2026-12-23"],
+                    conditions=["Cloudy", "Cloudy"],
+                ),
+                NOW,
+            ),
+            "Negative. Snow is not forecast.",
+        )
+        self.assertEqual(
+            ctx.format_weather_answer(
+                {
+                    "day": "today",
+                    "aspect": "sunny",
+                    "query": "will it be sunny today",
+                },
+                SimpleNamespace(
+                    hours=[12, 12],
+                    feels_like=[5, 5],
+                    precip=[0, 0],
+                    dates=["2026-12-23", "2026-12-23"],
+                    conditions=["Cloudy", "Cloudy"],
+                ),
+                NOW,
+            ),
+            "Negative. It is expected to be cloudy.",
         )
 
 
