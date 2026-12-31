@@ -43,6 +43,7 @@ PI_NODES = [
 JETSON_NODES = [
     'internet_monitor',
     'system_health',
+    'shutdown_manager',
     'hotword',
     'k9_stt',
     'voice_piper',

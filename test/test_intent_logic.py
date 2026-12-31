@@ -185,6 +185,38 @@ class CommandVariationTest(unittest.TestCase):
             "SHOW_OFF",
         )
 
+    def test_shutdown_and_authorisation_context(self):
+        classifier = IntentClassifier()
+        for phrase in (
+            "Shutdown",
+            "Shut down",
+            "shut down now",
+            "Shut down K9",
+            "power off the robot",
+            "system shutdown",
+        ):
+            with self.subTest(phrase=phrase):
+                result = classifier.classify(phrase, {})
+                self.assertEqual(result.intent, "SHUTDOWN_SYSTEM")
+        self.assertEqual(
+            classifier.classify("How do I shut down a computer?", {}).intent,
+            "GENERAL_CONVERSATION",
+        )
+        self.assertEqual(
+            classifier.classify("Go to sleep", {}).intent,
+            "STOP_LISTENING",
+        )
+        pending = {"shutdown_authorisation_pending": True}
+        for phrase in (
+            "Sierra Uniform Delta Oscar seven hundred",
+            "anything else",
+            "Stop",
+        ):
+            with self.subTest(phrase=phrase):
+                result = classifier.classify(phrase, pending)
+                self.assertEqual(result.intent, "SHUTDOWN_AUTH_RESPONSE")
+                self.assertEqual(result.parameters["text"], phrase)
+
     def test_chess_setup_context_still_extracts_colour(self):
         result = self.classifier.classify(
             "I will take black",

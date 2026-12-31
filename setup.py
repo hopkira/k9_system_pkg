@@ -36,6 +36,7 @@ setup(
         'console_scripts': [
             'internet_monitor = k9_system_pkg.internet_monitor:main',
             'system_health = k9_system_pkg.system_health:main',
+            'shutdown_manager = k9_system_pkg.shutdown_manager:main',
             'back_lights = k9_system_pkg.back_lights:main',
             'ears = k9_system_pkg.ears:main',
             'eyes_tail = k9_system_pkg.eyes_tail_node:main',

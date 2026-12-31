@@ -286,6 +286,7 @@ class EyesTailServiceNode(Node):
         self._activity = self.ACTIVITY_IDLE
         self._is_talking = False
         self._emergency_active = False
+        self._shutdown_mode = False
         self._latest_rms = 0.0
         self._latest_rms_time = 0.0
         self._current_eye_level = 0.0
@@ -369,6 +370,7 @@ class EyesTailServiceNode(Node):
 
         self.create_service(Trigger, "eyes_on", self.on_cb)
         self.create_service(Trigger, "eyes_off", self.off_cb)
+        self.create_service(Trigger, "eyes_shutdown", self.shutdown_cb)
 
         # Tail services. Both spellings are exposed temporarily because the
         # existing codebase has used centre and center.
@@ -431,6 +433,10 @@ class EyesTailServiceNode(Node):
 
     def display_on_cb(self, request, response):
         del request
+        if self._shutdown_mode:
+            response.success = False
+            response.message = "Shutdown in progress"
+            return response
         self.eyestail.set_display(True)
         response.success = True
         response.message = "Display on"
@@ -514,6 +520,8 @@ class EyesTailServiceNode(Node):
     # ------------------------------------------------------------------
 
     def control_tick(self) -> None:
+        if self._shutdown_mode:
+            return
         self.update_tail_motion()
 
         target = self.calculate_eye_target()
@@ -729,6 +737,10 @@ class EyesTailServiceNode(Node):
         self._manual_override_until = 0.0
 
     def set_level_cb(self, request, response):
+        if self._shutdown_mode:
+            response.success = False
+            response.message = "Shutdown in progress"
+            return response
         level = min(max(float(request.level), 0.0), 1.0)
         self.set_manual_override(level)
         response.success = True
@@ -744,6 +756,10 @@ class EyesTailServiceNode(Node):
 
     def on_cb(self, request, response):
         del request
+        if self._shutdown_mode:
+            response.success = False
+            response.message = "Shutdown in progress"
+            return response
         self.set_manual_override(1.0)
         response.success = True
         response.message = "Eyes temporarily set to full brightness"
@@ -754,6 +770,23 @@ class EyesTailServiceNode(Node):
         self.set_manual_override(0.0)
         response.success = True
         response.message = "Eyes temporarily set off"
+        return response
+
+    def shutdown_cb(self, request, response):
+        del request
+        self._shutdown_mode = True
+        self.clear_manual_override()
+        self.cancel_tail_motion()
+        self._current_eye_level = 0.0
+        self._linear_velocity = 0.0
+        self._angular_velocity = 0.0
+        self._latest_cmd_vel_time = 0.0
+        self.eyestail.set_eye_level(0.0)
+        self.eyestail.set_hover_level(0.0)
+        self.eyestail.set_display(False)
+        self.eyestail.disable_tail_outputs()
+        response.success = True
+        response.message = "Eyes, hover and display latched off for shutdown"
         return response
 
 

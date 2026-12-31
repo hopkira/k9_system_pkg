@@ -16,6 +16,8 @@ from typing import Dict, Optional
 
 EXECUTIVE_INTENTS = {
     "STOP_LISTENING",
+    "SHUTDOWN_SYSTEM",
+    "SHUTDOWN_AUTH_RESPONSE",
     "PLAY_CHESS",
     "FOLLOW_ME",
     "COME_HERE",
@@ -34,6 +36,7 @@ EXECUTIVE_INTENTS = {
 
 _GLOBAL_COMMANDS = {
     "STOP_LISTENING",
+    "SHUTDOWN_SYSTEM",
     "CHESS_RESIGN",
     "CHESS_DRAW_OFFER",
 }
@@ -65,6 +68,20 @@ class IntentClassifier:
         # Rules are complete-utterance regexes matched with fullmatch().
         # Order matters where one phrasing could plausibly match two intents.
         self._rules = [
+            (
+                "SHUTDOWN_SYSTEM",
+                [
+                    r"shut ?down(?: (?:k9|the robot|everything|"
+                    r"both computers|both machines|the computers|"
+                    r"the system|jetson(?: and| and the)? pi|"
+                    r"pi(?: and| and the)? jetson))?(?: now)?",
+                    r"power (?:off|down)(?: (?:k9|the robot|everything|"
+                    r"both computers|both machines|the computers|"
+                    r"the system))?(?: now)?",
+                    r"system shutdown(?: now)?",
+                    r"switch (?:off|down)(?: the robot)?(?: now)?",
+                ],
+            ),
             (
                 "STOP_LISTENING",
                 [
@@ -269,6 +286,15 @@ class IntentClassifier:
     ) -> Classification:
         """Classify text, using context only for stateful workflows."""
         context = context or {}
+        if context.get("shutdown_authorisation_pending"):
+            return Classification(
+                intent="SHUTDOWN_AUTH_RESPONSE",
+                confidence=0.99,
+                requires_response=False,
+                parameters={"text": text.strip()},
+                source="context",
+            )
+
         normal = self._normalise(text)
 
         command = self.classify_command(text, normal)

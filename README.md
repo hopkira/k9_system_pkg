@@ -623,6 +623,17 @@ camera questions deterministically from that snapshot.
 `internet_monitor` publishes `/system/internet_available` using latched QoS
 and is launched on the Jetson.
 
+## Verbal Shutdown
+`shutdown_manager` exposes `/system/shutdown_check` and `/system/shutdown`. It
+reuses the watch controller's `~/.local/share/k9-controller/host.sh` helper,
+checks both hosts first, and requests shutdown Pi first then Jetson.
+
+In an active conversation, saying “Shutdown” (or “Shut down”/“Power off”)
+triggers a BT dialogue: K9 asks for the spoken authorisation phrase, waits up
+to 10 seconds, then either says “Authorisation not received” and returns to
+conversation mode, or says “Authorisation received” and requests the shutdown.
+The passphrase is validated in `k9_bt_pkg/shutdown_auth.py`.
+
 ## Proactive Speech
 The BT contains a `Proactive Initiative Manager` that may speak without a
 prompt only while:
